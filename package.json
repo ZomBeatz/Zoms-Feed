@@ -1,0 +1,17 @@
+{
+  "name": "zoms-feed",
+  "version": "0.2.0",
+  "description": "Zom's Feed by ZomBeatz Media: a picture feed you curate yourself from public posts on Bluesky, Lemmy, Mastodon, Tumblr and website feeds. Runs on your own computer, read-only, no sign-in.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "demo": "node server/index.mjs --demo",
+    "test": "node --test test/"
+  },
+  "license": "MIT",
+  "author": "ZomBeatz Media <info@zombeatzmedia.com>"
+}

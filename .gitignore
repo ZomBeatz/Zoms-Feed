@@ -1,0 +1,12 @@
+data/
+node_modules/
+*.tmp
+.DS_Store
+
+# Notes for Claude and local tools stay out of GitHub
+CLAUDE.md
+HANDOFF.md
+.claude/
+.env
+*.env
+keystore.properties
