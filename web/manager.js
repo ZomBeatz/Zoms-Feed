@@ -97,9 +97,10 @@
             <li><b>Mastodon and the fediverse:</b> <code>@name@mastodon.social</code> or a hashtag like <code>#catsofmastodon@mastodon.social</code></li>
             <li><b>Tumblr:</b> <code>name.tumblr.com</code></li>
             <li><b>Any website with a feed:</b> its address, like <code>https://xkcd.com</code></li>
-            <li><b>A folder on this computer:</b> its path, like <code>~/Pictures/Memes</code></li></ul>
+            <li><b>A folder on this computer:</b> its path, like <code>~/Pictures/Memes</code></li>
+            <li><b>A feed from your own bridge:</b> a link from RSSHub or RSS-Bridge, once the bridge is added in Settings</li></ul>
             <p class="hint">Moving from a feed reader? Export your feeds as an OPML file and <button type="button" class="linkish" data-a="opml">add them all at once…</button></p><input type="file" id="opml" accept=".opml,.xml,text/xml,text/x-opml" hidden>
-            <p class="hint">Reddit, Instagram, TikTok, X, Facebook, Threads, iFunny, Imgur and 9GAG only show posts to people who sign in, so they can’t be followed.</p></details>
+            <p class="hint">Reddit, Instagram, TikTok, X, Facebook, Threads, iFunny, Imgur and 9GAG only show posts to people who sign in, so Zom’s Feed can’t read them by itself. A feed bridge you run (Settings, Feed bridges) or a folder that another tool saves pictures into can bring them in.</p></details>
           <p class="hint">Zom’s Feed only reads public posts. It never signs in and never follows anyone from your accounts.</p></form>
         ${sug.length ? `<section class="card"><h3>Quick add</h3><p class="hint">Places that work well. Look at them yourself first.</p><div class="sug">${sug.map(x => `<div class="sugi"><div class="grow"><b>${esc(x.name)}</b> <span class="hint">${esc(x.where)}</span>${x.kid ? ' <span class="status ok">Good for kids</span>' : ''}<p class="hint">${esc(x.note)}</p></div><button type="button" data-a="quickadd" data-v="${esc(x.input)}">Add</button></div>`).join('')}</div></section>` : ''}
         ${cs.length ? `<section class="card list">${cs.map(c => {
@@ -107,7 +108,7 @@
           const opts = anyCur ? [['review', 'Review first'], ['auto', 'Auto-approve'], ['paused', 'Paused']] : [['review', 'On'], ['paused', 'Paused']];
           const more = open === c.id;
           return `<section><div class="row"><div class="grow"><h3>${esc(c.name)}</h3><p class="hint">${esc(S.kinds[c.type] || c.type)}. ${esc(c.handle)}. Checked ${ZB.ago(c.pulled)}${c.added ? `, ${plural(c.added, 'post')} so far` : ''}${c.waiting ? `, ${c.waiting} waiting` : ''}.${c.shared ? ` In feeds: ${c.shared}.${c.hearts ? ` Saved ${plural(c.hearts, 'time')}.` : ''}${c.hides ? ` Hidden ${plural(c.hides, 'time')}.` : ''}` : ''}</p></div>${c.trust === 'paused' ? '<span class="status mute">Paused</span>' : c.error ? '<span class="status bad">Problem</span>' : '<span class="status ok">On</span>'}</div>
-            ${c.error ? `<p class="err">${esc(c.error)}</p>` : ''}${c.warn ? `<p class="err">${I.warn} ${esc(c.warn)}</p>` : ''}
+            ${c.error ? `<p class="err">${esc(c.error)}</p>` : ''}${c.aiError ? `<p class="err">${I.warn} AI check: ${esc(c.aiError)}</p>` : ''}${c.warn ? `<p class="err">${I.warn} ${esc(c.warn)}</p>` : ''}
             ${seg(`How posts from ${c.name} are handled`, 'trust', c.id, c.trust === 'auto' && !anyCur ? 'review' : c.trust, opts)}
             <div class="row"><span class="hint">Who gets them</span><div class="chips grow">${chips(S.people, c.people, 'cwho', `data-c="${esc(c.id)}"`)}</div></div>
             ${!c.people.length ? '<p class="hint">Pick who gets these posts.</p>' : c.trust === 'auto' && anyCur ? '<p class="hint">Posts with a warning still wait for you.</p>' : ''}
@@ -139,7 +140,7 @@
           ${p.muted.length ? `<section><h4>Sources ${esc(p.name)} hid</h4>${p.muted.map(m => `<div class="row"><span class="grow">${esc(m.name)}</span><button type="button" class="ghost" data-a="unmute" data-id="${esc(p.id)}" data-v="${esc(m.id)}">Show again</button></div>`).join('')}</section>` : ''}
           <section><h4>Start over with a setup</h4>${presetCards('applypreset', p.id)}</section>
           <section><h4>Name</h4><input value="${esc(p.name)}" maxlength="30" data-c="name" data-id="${esc(p.id)}" aria-label="Name"></section></div>` : ''}
-        <label>Their feed link<span class="linkrow"><input readonly value="${esc(p.link)}" aria-label="Feed link for ${esc(p.name)}"><button type="button" data-a="copy" data-v="${esc(p.link)}">Copy</button></span><span class="hint">Anyone with this link sees ${esc(p.name)}’s feed and nothing else. Open it on their device and add it to the home screen.</span></label>
+        <label>Their feed link<span class="linkrow"><input readonly value="${esc(p.link)}" aria-label="Feed link for ${esc(p.name)}"><button type="button" data-a="copy" data-v="${esc(p.link)}">Copy</button></span><span class="hint">Anyone with this link sees ${p.name === 'You' ? 'your' : esc(p.name) + '’s'} feed and nothing else. Open it on their device and add it to the home screen.</span></label>
         ${qrFor === p.id ? qrBox(p.link, `Point ${p.name === 'You' ? 'your' : esc(p.name) + '’s'} phone camera here to open the feed.`) : ''}
         <div class="row"><button type="button" class="ghost" data-a="more" data-id="${esc(p.id)}" aria-expanded="${more}">${more ? 'Fewer settings' : 'All settings'}</button><button type="button" class="ghost" data-a="qr" data-id="${esc(p.id)}" aria-expanded="${qrFor === p.id}">${qrFor === p.id ? 'Hide code' : 'Show a code for phones'}</button><button type="button" class="ghost" data-a="relink" data-id="${esc(p.id)}" data-sure="Old link stops working. Sure?">Make a new link</button><span class="grow"></span><button type="button" class="ghost bad" data-a="delperson" data-id="${esc(p.id)}" data-sure="Remove ${esc(p.name)} and their feed?">Remove</button></div></section>`;
       }).join('')}
@@ -166,6 +167,19 @@
           <label class="opt"><input type="checkbox" name="video" ${R.video ? 'checked' : ''}><span><b>Download videos</b><span class="hint">Videos use more space than pictures.</span></span></label>
           <label>Largest video (MB)<input type="number" inputmode="numeric" name="videoMax" min="1" max="200" value="${+R.videoMax}"></label>
           <div><button class="go">Save rules</button></div></form>
+        <form class="card" data-f="bridges"><h3>Feed bridges</h3>
+          <p>Instagram, X, Facebook, iFunny, Reddit and similar sites only show posts to people who sign in, so Zom’s Feed can’t read them by itself. If you run a feed bridge on your own server, like <b>RSSHub</b> or <b>RSS-Bridge</b>, it can turn those accounts into feeds. Add the bridge’s address here, then paste the feed links it makes on the Sources tab.</p>
+          <label>Bridge addresses<textarea name="bridges" rows="2" placeholder="http://192.168.1.20:1200" autocapitalize="none" spellcheck="false">${esc((R.bridges || []).join('\n'))}</textarea><span class="hint">One per line. These are the only places on your own network Zom’s Feed will read from. Any sign-in a site needs is set up in the bridge, not here.</span></label>
+          <div><button class="go">Save bridges</button></div></form>
+        <form class="card" data-f="ai"><h3>AI check for kids’ feeds</h3>
+          <p>Your own AI server can look at each new picture before it reaches a curated feed. Anything it isn’t sure about waits for you on the Review tab with its reason. It runs on your server with <b>Ollama</b> and a model that can see pictures, so nothing is sent anywhere else.</p>
+          <label class="opt"><input type="checkbox" name="on" ${R.ai?.on ? 'checked' : ''}><span><b>Check new pictures with AI</b><span class="hint num">${plural(R.aiChecked || 0, 'picture')} checked so far, ${R.aiHeld || 0} held for you.</span></span></label>
+          <div class="two"><label>AI server address<input name="url" value="${esc(R.ai?.url || '')}" placeholder="http://192.168.1.20:11434" autocapitalize="none" spellcheck="false"></label>
+            <label>Model<input name="model" value="${esc(R.ai?.model || 'llava')}" placeholder="llava" autocapitalize="none" spellcheck="false"><span class="hint">Any Ollama model that can see pictures, like llava, llama3.2-vision, gemma3 or moondream.</span></label></div>
+          <fieldset><legend><b>Who it watches over</b></legend>${[['curated', 'Curated feeds', 'Pictures headed to curated feeds wait for you if the AI isn’t sure.'], ['all', 'Everyone', 'Even Everything feeds wait for you on those pictures.']].map(([v, l, d]) => `<label class="opt"><input type="radio" name="who" value="${v}" ${(R.ai?.who || 'curated') === v ? 'checked' : ''}><span><b>${l}</b><span class="hint">${d}</span></span></label>`).join('')}</fieldset>
+          <label class="opt"><input type="checkbox" name="hold" ${(R.ai?.unchecked || 'hold') === 'hold' ? 'checked' : ''}><span><b>Hold what the AI can’t check</b><span class="hint">Videos, GIFs, and pictures it couldn’t answer about wait for you too.</span></span></label>
+          <p class="hint">The AI can be wrong. It only holds posts back for you to look at, it never lets anything in by itself.</p>
+          <div class="row"><button class="go">Save AI check</button><button type="button" class="ghost" data-a="aitest">Test the connection</button></div></form>
         <section class="card"><h3>Theme</h3>${seg('Theme', 'theme', '', theme, [['auto', 'Match my computer'], ['light', 'Light'], ['dark', 'Dark']])}</section>
         <section class="card"><h3>Other devices</h3>
           ${S.lan ? `<p>Phones and tablets on your Wi-Fi can open feed links. To manage from another device, open this link there once:</p><span class="linkrow"><input readonly value="${esc(S.managerLink)}" aria-label="Manager link"><button type="button" data-a="copy" data-v="${esc(S.managerLink)}">Copy</button></span><p class="hint">Keep the manager link to yourself. Anyone with it can change everything.</p>${qrFor === 'mgr' ? qrBox(S.managerLink, 'Point your phone camera here to manage from it.') : ''}<div><button type="button" class="ghost" data-a="qr" data-id="mgr">${qrFor === 'mgr' ? 'Hide code' : 'Show a code for your phone'}</button></div>`
@@ -177,6 +191,8 @@
           <p class="hint">${S.demo ? 'This is the demo, so nothing goes online.' : `Everything is saved on this computer, in ${esc(S.dataDir)}.`} Version ${esc(S.version || '')}.</p></section></div>`;
     },
   };
+
+  const aiForm = f => { const d = Object.fromEntries(new FormData(f)); return { on: !!d.on, url: d.url, model: d.model, who: d.who, unchecked: d.hold ? 'hold' : 'allow' }; };
 
   // ---- review swiping ----
   function drag(card) {
@@ -269,6 +285,7 @@
       delperson() { const p = S.people.find(x => x.id === id); quiet(act('person_del', { id }, `Removed ${p.name}`)); },
       light() { const t = document.querySelector('textarea[name=block]'); const have = t.value.split(',').map(s => s.trim()).filter(Boolean); t.value = [...new Set([...have, ...S.lightWords.split(',').map(s => s.trim())])].join(', '); say('Added. Press Save rules to keep them.'); },
       theme() { ZB.setTheme(b.dataset.v); draw(); },
+      aitest() { const f = b.closest('form'); say('Asking your AI server…'); api('/api/act/ai_test', aiForm(f)).then(r => say(r.message), e => say(e.message)); },
       copy() { navigator.clipboard?.writeText(b.dataset.v).then(() => say('Copied'), () => say('Couldn’t copy. Select the text and copy it instead.')); },
     };
     H[a]?.();
@@ -280,6 +297,8 @@
     if (f.dataset.f === 'person') quiet(act('person_add', { name: d.name, preset: d.preset }, r => `${r.name} has a feed. Send them their link from here.`));
     if (f.dataset.f === 'rules') quiet(act('settings', { ads: !!d.ads, dedupe: !!d.dedupe, video: !!d.video, nsfw: d.nsfw, words: d.words, block: d.block, hours: d.hours, cap: d.cap, perCheck: d.perCheck, maxAge: d.maxAge, videoMax: d.videoMax }, 'Rules saved'));
     if (f.dataset.f === 'creator') { await follow(d.input); }
+    if (f.dataset.f === 'bridges') quiet(act('settings', { bridges: d.bridges }, 'Bridges saved'));
+    if (f.dataset.f === 'ai') quiet(act('settings', { ai: aiForm(f) }, d.on ? 'AI check is on' : 'AI check saved'));
   });
   document.addEventListener('keydown', e => {
     if (tab !== 'review' || e.target.closest?.('input,textarea,select') || e.metaKey || e.ctrlKey || e.altKey) return;

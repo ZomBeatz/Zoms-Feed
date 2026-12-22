@@ -31,7 +31,45 @@ Open http://localhost:4870/, then:
 
 To open feed links on phones, tablets and TVs on your Wi-Fi, run `npm start -- --lan`. Then press **Show a code for phones** on the People tab and point the phone's camera at it. On the phone, use *Add to Home Screen* and the feed opens like its own app.
 
-Options: `--port 4870`, `--data ./data`, `--lan`, `--demo`.
+Options: `--port 4870`, `--data ./data`, `--lan`, `--url http://homelab.lan:4870`, `--demo`. Each one can also be set with `ZOMS_FEED_PORT`, `ZOMS_FEED_DATA`, `ZOMS_FEED_LAN=1` and `ZOMS_FEED_URL`.
+
+## Run it on a homelab server
+
+A server with no screen works too. Start it with `--lan`, and with `--url` set to the address your phone uses to reach the server:
+
+```bash
+npm start -- --lan --url http://192.168.1.20:4870
+```
+
+It prints a **Manage it from another device** link. Open that link once on your phone or laptop and that device can manage everything from then on. Keep it private, since anyone with it can change your setup.
+
+`--url` can be the server's IP address, a name like `http://homelab.lan:4870`, or the address of a reverse proxy in front of it. Names that only exist on your own network (`homelab`, `nas.local`, `feed.lan`, `feed.home.arpa`) work with `--lan`; any other name has to be the one in `--url`.
+
+**With Docker:** change `ZOMS_FEED_URL` in `docker-compose.yml`, then:
+
+```bash
+docker compose up -d
+docker compose logs zoms-feed    # shows the manager link
+```
+
+Your data stays in the `zoms-feed-data` volume. To follow a folder of memes on the server, uncomment the folder line in `docker-compose.yml` and add `/memes` on the Sources tab.
+
+**With systemd** (Node.js 20 or newer installed, the app in `/opt/zoms-feed`), make a user for it (`sudo useradd -r zomsfeed && sudo chown -R zomsfeed /opt/zoms-feed`), save this as `/etc/systemd/system/zoms-feed.service`, then run `sudo systemctl enable --now zoms-feed` and `journalctl -u zoms-feed` for the manager link:
+
+```ini
+[Unit]
+Description=Zom's Feed
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/zoms-feed
+ExecStart=/usr/bin/node server/index.mjs --lan --url http://192.168.1.20:4870
+Restart=on-failure
+User=zomsfeed
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ## What you can follow
 
@@ -45,7 +83,35 @@ Options: `--port 4870`, `--data ./data`, `--lan`, `--demo`.
 | `https://xkcd.com` | Any website with an RSS or Atom feed |
 | `~/Pictures/Memes` | A folder on this computer |
 
-**Can't be followed:** Reddit, Instagram, TikTok, X, Facebook, Threads, iFunny, Imgur, Pinterest and 9GAG only show posts to people or apps that sign in. Zom's Feed never signs in, so it leaves them alone.
+| A feed link from your own RSSHub or RSS-Bridge | Instagram, X, Facebook and more, through a bridge you run (below) |
+
+**Can't be read directly:** Reddit, Instagram, TikTok, X, Facebook, Threads, iFunny, Imgur, Pinterest and 9GAG only show posts to people or apps that sign in. Zom's Feed never signs in, so it doesn't read them by itself. There are two ways to bring them in anyway.
+
+### Through a feed bridge you run
+
+[RSSHub](https://docs.rsshub.app) and [RSS-Bridge](https://github.com/RSS-Bridge/rss-bridge) are free apps you can run on your homelab (both have Docker images). They turn accounts on many sites into feeds. Any sign-in or token a site needs is set up in the bridge, following its own guide, so Zom's Feed still never holds a password.
+
+1. Run the bridge and set up the sites you want in it.
+2. In Zom's Feed, open **Settings > Feed bridges** and add the bridge's address, like `http://192.168.1.20:1200`.
+3. Make a feed link in the bridge for the account you want, and paste it on the **Sources** tab.
+
+For RSSHub, a feed link looks like `http://192.168.1.20:1200/twitter/user/NASA` or `http://192.168.1.20:1200/instagram/user/nasa`. Check the RSSHub docs for the exact route and what each site needs, since sites change often. RSS-Bridge has a page that builds the link for you.
+
+The bridge addresses you add are the only places on your own network Zom's Feed will read from, and plain http is only allowed for them.
+
+### Through a folder
+
+Any tool that saves pictures into a folder works: a downloader you run on a schedule, a phone app that syncs to the server, or memes you save by hand. Add the folder on the Sources tab and new files show up at the next check.
+
+## AI check for kids' feeds (optional)
+
+If you run [Ollama](https://ollama.com) on your homelab, Zom's Feed can ask it to look at each new picture before it reaches a curated feed.
+
+1. On the Ollama server, get a model that can see pictures: `ollama pull llava` (or `llama3.2-vision`, `gemma3`, `moondream`).
+2. In **Settings > AI check for kids' feeds**, add the server's address, like `http://192.168.1.20:11434`, and the model name. Press **Test the connection**.
+3. Turn it on.
+
+Pictures the AI isn't sure about wait on the Review tab with its reason, even from sources set to auto-approve. Videos and GIFs can't be checked, so by default they wait too. The AI can be wrong both ways: it only ever holds posts back for you, it never lets anything in by itself. Pictures are only sent to your own server.
 
 ## In a feed
 
@@ -77,11 +143,11 @@ Settings > Backup downloads your people, their feed links, your sources and your
 ## Your accounts stay safe
 
 - Zom's Feed has no accounts, passwords or tokens. It can't post, like or follow anything.
-- It only sends plain https requests for public posts. It refuses addresses on your own network (your router, this computer, other devices), checked on every connection and redirect.
+- It only sends plain https requests for public posts. It refuses addresses on your own network (your router, this computer, other devices), checked on every connection and redirect. The only exceptions are a feed bridge or AI server you add yourself in Settings.
 - Pictures and videos are checked by their actual bytes before they're saved. SVG and other active files are never accepted.
 - Files on this computer are only read from folders you add yourself. A website can't point Zom's Feed at them.
 - Everything is saved on this computer in `data/`, which git ignores.
-- Managing only works from this computer, or with the manager link shown in Settings when you use `--lan`. A feed link only opens that one person's feed.
+- Managing only works from this computer, or with the manager link shown in Settings (and printed when it starts) when you use `--lan`. Behind a reverse proxy on the same computer, visitors still need the manager link. A feed link only opens that one person's feed.
 
 ## Development
 
@@ -89,10 +155,13 @@ Settings > Backup downloads your people, their feed links, your sources and your
 npm test
 ```
 
+The tests start the real app with a pretend feed bridge and a pretend AI server on your computer, so they never go online.
+
 - `server/index.mjs`: the web server
 - `server/feed.mjs`: the rules for who sees what, and when
 - `server/sources.mjs`: the reader for each kind of source
 - `server/net.mjs`: the one way it goes online
+- `server/ai.mjs`: the optional AI check
 - `server/store.mjs`: saving to disk
 - `server/demo.mjs`: the demo
 - `web/`: the manager and feed pages, styled with the ZomBeatz design system

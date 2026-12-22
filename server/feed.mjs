@@ -1,6 +1,7 @@
 // Everything Zom's Feed decides: where a post goes, who has to approve it, what each person sees
 // and when, and what gets cleared out. `source` is where posts come from: the real sites, or the demo.
 import crypto from 'node:crypto';
+import * as AI from './ai.mjs';
 
 const DAY = 864e5;
 const pad = n => String(n).padStart(2, '0');
@@ -21,6 +22,11 @@ export const DEFAULT_SETTINGS = {
   block: '',            // everyone: drop posts with these words
   nsfw: 'drop',         // posts a site marks as adult or sensitive: drop | hold | mark
   hours: 3, cap: 2000, perCheck: 15, maxAge: 3, video: true, videoMax: 40, dedupe: true,
+  bridges: [],          // your own feed bridges (RSSHub, RSS-Bridge...), which may be on your network
+  // Your own AI server (Ollama) looks at new pictures before they reach curated feeds.
+  // who: curated (only curated feeds wait) | all (everyone waits). unchecked: hold | allow.
+  ai: { on: false, url: '', model: 'llava', who: 'curated', unchecked: 'hold' },
+  aiChecked: 0, aiHeld: 0,
 };
 export const LIGHT_WORDS = 'politics, election, trump, biden, president, war, gun, shooting, killed, dead, death, nsfw, porn, sex, drugs, cocaine, suicide, blood, gore, nazi, israel, gaza, ukraine, russia, nato, abortion';
 
@@ -50,6 +56,9 @@ export function quietNow(range, t) {
 export function Feed(store, source, { now = () => Date.now() } = {}) {
   const D = store.data;
   migrate(D);
+  // Servers you added yourself are the only places on your own network Zom's Feed will talk to.
+  const applyTrust = () => source.trust?.([...D.settings.bridges, D.settings.ai.url].filter(Boolean));
+  applyTrust();
   const undo = new Map();       // post id -> copy before the last change, for Undo
   let pulling = null, progress = null, lastResult = null;
   const adding = new Set();     // names of sources whose first posts are still coming in
@@ -85,6 +94,35 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     return { ok, wait };
   }
 
+  // ---- the optional AI check ----
+  // Runs after the pictures are downloaded and before anyone gets the post. Posts the AI marks
+  // unsafe wait for you, with its reason. It never approves anything on its own.
+  let aiBusy = Promise.resolve();
+  async function aiCheck(c, todo) {
+    const cfg = D.settings.ai;
+    if (!cfg.on || !cfg.url || !cfg.model) return;
+    const curated = id => D.people.find(p => p.id === id)?.mode === 'curated';
+    for (const t of todo) {
+      if (!t.media?.length) continue;
+      // Only posts that would reach someone without your OK need a look.
+      const watched = cfg.who === 'all' ? t.ok : t.ok.filter(curated);
+      if (!watched.length) continue;
+      const hold = why => { t.flag = t.flag || why; t.wait = [...new Set([...t.wait, ...watched])]; t.ok = t.ok.filter(id => !watched.includes(id)); };
+      const pic = t.media.find(m => AI.canCheck(m.file.split('.').pop()));
+      if (!pic) { t.ai = 'unchecked'; if (cfg.unchecked === 'hold') hold('The AI can’t look at videos or GIFs'); continue; }
+      let v = null;
+      // One picture at a time, so a small home server isn't swamped.
+      const run = aiBusy.then(() => AI.check(cfg, store.readImage(pic.file)).catch(e => { c.aiError = e.message; return null; }));
+      aiBusy = run.catch(() => {});
+      v = await run;
+      D.settings.aiChecked++;
+      if (!v) { t.ai = 'unchecked'; if (cfg.unchecked === 'hold') hold('The AI check didn’t answer'); continue; }
+      c.aiError = '';
+      t.ai = v.safe ? 'safe' : 'unsafe';
+      if (!v.safe) { D.settings.aiHeld++; hold('AI check: ' + (v.reason || 'might not be OK for kids')); }
+    }
+  }
+
   // ---- pulling new posts ----
   async function pullCreator(c) {
     if (c.trust === 'paused') return 0;
@@ -115,16 +153,17 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
           return { file: `${h}.${g.ext}`, hash: h, kind: g.kind, w: m.w || 0, h: m.h || 0, alt: m.alt || '', loop: !!m.loop, bytes: store.writeImage(`${h}.${g.ext}`, g.buf) };
         });
       });
+      await aiCheck(c, todo);
       const seenFiles = new Set(D.seenFiles);
       let failed = 0;
-      for (const { p, flag, ok, wait, media } of todo) {
+      for (const { p, flag, ok, wait, media, ai } of todo) {
         const unused = () => media.forEach(m => { if (!D.posts.some(y => y.imgs.some(j => j.file === m.file))) store.removeImage(m.file); });
         if (!media.length) { failed++; continue; }
         handled(p);
         if (S.dedupe && media.every(m => seenFiles.has(m.hash))) { unused(); continue; } // the same meme, posted somewhere else
         media.forEach(m => { seenFiles.add(m.hash); D.seenFiles.push(m.hash); });
         const t = now();
-        D.posts.push({ id: store.id(), key: p.key, creator: c.id, who: c.name, author: p.author || '', text: p.text || '', link: p.link || '', labels: p.labels || [], nsfw: !!p.nsfw, score: p.score || 0, imgs: media, at: p.at || t, got: t, decided: ok.length ? t : 0, flag, ok, wait, shown: {}, saved: {}, hidden: {} });
+        D.posts.push({ id: store.id(), key: p.key, creator: c.id, who: c.name, author: p.author || '', text: p.text || '', link: p.link || '', labels: p.labels || [], nsfw: !!p.nsfw, score: p.score || 0, imgs: media, at: p.at || t, got: t, decided: ok.length ? t : 0, flag, ok, wait, shown: {}, saved: {}, hidden: {}, ai: ai || '' });
         added++;
       }
       // Something failed this time: start the next check from the oldest one that didn't come in.
@@ -256,7 +295,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
         const mine = D.posts.filter(x => x.creator === c.id), count = o => Object.values(o || {}).filter(Boolean).length;
         return { ...c, waiting: waiting.filter(x => x.creator === c.id).length, shared: mine.filter(x => x.ok.length).length, hearts: mine.reduce((n, x) => n + count(x.saved), 0), hides: mine.reduce((n, x) => n + count(x.hidden), 0) };
       }),
-      pending: waiting.slice(0, 60).map(x => ({ id: x.id, src: x.creator, who: x.who, author: x.author, text: x.text, flag: x.flag, link: x.link, wait: x.wait, score: x.score, media: mediaOut(x) })),
+      pending: waiting.slice(0, 60).map(x => ({ id: x.id, src: x.creator, who: x.who, author: x.author, text: x.text, flag: x.flag, link: x.link, wait: x.wait, score: x.score, ai: x.ai || '', media: mediaOut(x) })),
       waiting: waiting.length,
       asks: D.asks.map(a => ({ ...a, name: D.people.find(p => p.id === a.person)?.name || 'Someone' })),
       kinds: source.KINDS || {}, suggested: source.SUGGESTED || [],
@@ -368,6 +407,9 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     ask_del({ id }) { D.asks = D.asks.filter(a => a.id !== String(id)); },
     settings(b) {
       const s = D.settings;
+      // Check the addresses first, so a typo there doesn't leave half the rules saved.
+      const bridges = b.bridges !== undefined ? cleanBridges(b.bridges) : null;
+      const ai = b.ai !== undefined ? cleanAI({ ...s.ai, ...b.ai }) : null;
       for (const k of ['ads', 'video', 'dedupe']) if (b[k] !== undefined) s[k] = !!b[k];
       if (b.words !== undefined) s.words = String(b.words).slice(0, 2000);
       if (b.block !== undefined) s.block = String(b.block).slice(0, 2000);
@@ -377,7 +419,21 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       if (b.perCheck !== undefined) s.perCheck = clamp(b.perCheck, 1, 50, 15);
       if (b.maxAge !== undefined) s.maxAge = clamp(b.maxAge, 1, 60, 3);
       if (b.videoMax !== undefined) s.videoMax = clamp(b.videoMax, 1, 200, 40);
+      if (bridges) s.bridges = bridges;
+      if (ai) s.ai = ai;
+      applyTrust();
       tidy();
+    },
+    // Checks that your AI server answers and has the model you picked.
+    async ai_test(b) {
+      const cfg = cleanAI({ ...D.settings.ai, ...(b || {}) });
+      if (!cfg.url) fail('Add your AI server’s address first, like http://192.168.1.20:11434');
+      source.trust?.([...D.settings.bridges, D.settings.ai.url, cfg.url].filter(Boolean));
+      try {
+        const have = await AI.models(cfg).catch(e => fail(e.message));
+        const found = have.some(n => n === cfg.model || n.split(':')[0] === cfg.model.split(':')[0]);
+        return { models: have, found, message: found ? `It works. ${cfg.model} is ready.` : have.length ? `The server answered, but it doesn’t have ${cfg.model}. It has: ${have.slice(0, 8).join(', ')}.` : `The server answered, but it has no models yet. On that computer, run: ollama pull ${cfg.model}` };
+      } finally { applyTrust(); }
     },
     // A backup holds the setup (people, their links, sources and rules), not the pictures.
     restore({ backup }) {
@@ -391,7 +447,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       D.seq = Math.max(D.seq, ...[...D.people, ...D.creators].map(x => parseInt(x.id) || 0));
       const known = new Set(D.people.map(p => p.id));
       D.posts.forEach(x => { x.ok = x.ok.filter(k => known.has(k)); x.wait = x.wait.filter(k => known.has(k)); });
-      migrate(D);
+      migrate(D); applyTrust();
       return { people: D.people.length, sources: D.creators.length };
     },
     upload({ data, people }) {
@@ -420,9 +476,28 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
   return { state, act, feed, viewer, nameFor, backup, pull, tidy, route, flagFor, get pulling() { return !!pulling; } };
 }
 
+// Feed bridges you run yourself, one address per line. Only their exact origins are trusted.
+export function cleanBridges(v) {
+  const list = (Array.isArray(v) ? v : String(v || '').split(/[\s,]+/)).map(x => String(x).trim()).filter(Boolean);
+  const out = [];
+  for (const x of list.slice(0, 10)) {
+    let u; try { u = new URL(x); } catch { fail(`“${x.slice(0, 60)}” isn’t a web address. Bridges look like http://192.168.1.20:1200`); }
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password) fail('Bridges need a plain http or https address, with no name or password in it.');
+    out.push(u.href.replace(/\/+$/, ''));
+  }
+  return [...new Set(out)];
+}
+export function cleanAI(a = {}) {
+  let url = String(a.url || '').trim().replace(/\/+$/, '');
+  if (url) { let u; try { u = new URL(url); } catch { fail('The AI server address should look like http://192.168.1.20:11434'); } if (!/^https?:$/.test(u.protocol) || u.username || u.password) fail('The AI server needs a plain http or https address.'); url = u.origin; }
+  return { on: !!a.on && !!url, url, model: String(a.model || 'llava').trim().slice(0, 80) || 'llava', who: a.who === 'all' ? 'all' : 'curated', unchecked: a.unchecked === 'allow' ? 'allow' : 'hold' };
+}
+
 // Bring data from an older version up to date.
 function migrate(D) {
   D.settings = { ...DEFAULT_SETTINGS, ...D.settings };
+  try { D.settings.bridges = cleanBridges(D.settings.bridges || []); } catch { D.settings.bridges = []; }
+  try { D.settings.ai = cleanAI({ ...DEFAULT_SETTINGS.ai, ...(D.settings.ai || {}) }); } catch { D.settings.ai = { ...DEFAULT_SETTINGS.ai }; }
   D.seenKeys ||= []; D.seenFiles ||= []; delete D.seen;
   for (const c of D.creators) { if (!c.type) { c.type = 'bluesky'; c.ref = c.did || c.handle; } c.sort ||= 'hot'; c.minScore ||= 0; c.perCheck ||= 0; c.warn ||= ''; }
   for (const p of D.people) { p.prefs = { ...DEFAULT_PREFS, ...(p.prefs || {}) }; p.muted ||= []; }

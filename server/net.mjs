@@ -3,12 +3,15 @@
 // - refuses addresses on your own network (your router, this computer, other devices), checked on
 //   every connection and every redirect, so a feed link can't be used to poke around your Wi-Fi;
 // - has a time limit and a size limit.
+// The one exception is servers you add yourself in Settings (a feed bridge like RSSHub, or your own
+// AI server). Those exact addresses may be on your own network and may use plain http.
 import https from 'node:https';
+import http from 'node:http';
 import dns from 'node:dns';
 import net from 'node:net';
 import zlib from 'node:zlib';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const UA = `zoms-feed/${VERSION} (personal read-only meme reader)`;
 
 export function isPublicIP(ip) {
@@ -35,6 +38,27 @@ function lookup(host, opts, cb) {
 
 export const userError = (msg, extra = {}) => Object.assign(new Error(msg), { user: true, ...extra });
 
+// Servers you added yourself in Settings. Only these exact origins (scheme, name and port) skip the
+// private network check, and only for that hop: a redirect somewhere else is checked as usual.
+let trusted = new Set();
+export function trust(urls = []) {
+  trusted = new Set();
+  for (const u of urls) { try { const o = new URL(u); if (/^https?:$/.test(o.protocol)) trusted.add(o.origin); } catch {} }
+}
+export const isTrusted = url => { try { return trusted.has(new URL(url).origin); } catch { return false; } };
+
+// Tests swap this out so the whole app can be checked without going online.
+let transport = null;
+export function setTransport(fn) { transport = fn; }
+async function fake(u, opts) {
+  const r = await transport(u.href, opts);
+  if (!r) throw userError('Couldn’t find that site. Check the address.');
+  const code = r.status || 200;
+  if (code !== 200) throw userError(code === 404 ? 'Nothing found at that address.' : code === 401 || code === 403 ? 'That site only shows this to people who are signed in.' : `That site answered with error ${code}.`, { status: code });
+  const buf = Buffer.isBuffer(r.body) ? r.body : Buffer.from(typeof r.body === 'string' ? r.body : JSON.stringify(r.body));
+  return buf.length > opts.max ? null : { buf, type: r.type || '', url: u.href };
+}
+
 export function get(url, { max = 3e6, accept = '*/*', hops = 4, timeout = 20000, deadline = Date.now() + 60000 } = {}) {
   return new Promise((done, fail) => {
     let stop;
@@ -42,10 +66,12 @@ export function get(url, { max = 3e6, accept = '*/*', hops = 4, timeout = 20000,
     if (Date.now() > deadline) return reject(userError('That site took too long to answer.'));
     let u;
     try { u = new URL(url); } catch { return reject(userError('That isn’t a web address.')); }
-    if (u.protocol !== 'https:') return reject(userError('Only https addresses are allowed.'));
+    const mine = trusted.has(u.origin);
+    if (u.protocol !== 'https:' && !(mine && u.protocol === 'http:')) return reject(userError('Only https addresses are allowed.'));
     if (u.username || u.password) return reject(userError('Addresses with a name or password in them aren’t allowed.'));
-    if (net.isIP(u.hostname.replace(/^\[|\]$/g, '')) && !isPublicIP(u.hostname.replace(/^\[|\]$/g, ''))) return reject(userError('That address is on a private network, so Zom’s Feed won’t open it.'));
-    const req = https.get(u, { lookup, headers: { 'User-Agent': UA, Accept: accept, 'Accept-Encoding': 'gzip, deflate, br' }, timeout }, res => {
+    if (!mine && net.isIP(u.hostname.replace(/^\[|\]$/g, '')) && !isPublicIP(u.hostname.replace(/^\[|\]$/g, ''))) return reject(userError('That address is on a private network, so Zom’s Feed won’t open it.'));
+    if (transport) return fake(u, { max, accept, method: 'GET' }).then(resolve, reject);
+    const req = (u.protocol === 'http:' ? http : https).get(u, { ...(mine ? {} : { lookup }), headers: { 'User-Agent': UA, Accept: accept, 'Accept-Encoding': 'gzip, deflate, br' }, timeout }, res => {
       const { statusCode: code, headers: h } = res;
       if (code >= 300 && code < 400 && h.location) {
         res.resume();
@@ -65,6 +91,31 @@ export function get(url, { max = 3e6, accept = '*/*', hops = 4, timeout = 20000,
     stop = setTimeout(() => req.destroy(userError('That site took too long to answer.')), Math.max(1, deadline - Date.now()));
     req.on('timeout', () => req.destroy(userError('That site took too long to answer.')));
     req.on('error', e => reject(e.user ? e : e.code === 'EPRIVATE' ? userError(e.message) : e.code === 'ENOTFOUND' ? userError('Couldn’t find that site. Check the address.') : userError('Couldn’t reach that site. Check this computer’s internet connection.', { offline: true })));
+  });
+}
+// Sends JSON to a server you added yourself (your own AI server). Never used for anything else.
+export function post(url, data, { timeout = 120000, max = 2e6 } = {}) {
+  let u;
+  try { u = new URL(url); } catch { return Promise.reject(userError('That isn’t a web address.')); }
+  if (!trusted.has(u.origin)) return Promise.reject(userError('Zom’s Feed only sends to servers you added in Settings.'));
+  const payload = Buffer.from(JSON.stringify(data));
+  if (transport) return transport(u.href, { method: 'POST', body: data }).then(r => {
+    if (!r || (r.status && r.status !== 200)) throw userError(`That server answered with error ${r?.status || 'nothing'}.`);
+    return typeof r.body === 'string' || Buffer.isBuffer(r.body) ? JSON.parse(String(r.body)) : r.body;
+  });
+  return new Promise((resolve, reject) => {
+    const req = (u.protocol === 'http:' ? http : https).request(u, { method: 'POST', headers: { 'User-Agent': UA, 'Content-Type': 'application/json', 'Content-Length': payload.length }, timeout }, res => {
+      const parts = []; let size = 0;
+      res.on('data', c => { size += c.length; if (size > max) res.destroy(); else parts.push(c); });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return reject(userError(`That server answered with error ${res.statusCode}.`));
+        try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch { reject(userError('That server didn’t answer the way Zom’s Feed expected.')); }
+      });
+      res.on('error', () => reject(userError('The answer broke off.')));
+    });
+    req.on('timeout', () => req.destroy(userError('That server took too long to answer.')));
+    req.on('error', e => reject(e.user ? e : userError('Couldn’t reach that server. Check that it’s running.')));
+    req.end(payload);
   });
 }
 export async function json(url) {

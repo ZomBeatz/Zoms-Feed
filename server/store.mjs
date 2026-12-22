@@ -46,6 +46,7 @@ export function openStore(dir) {
     save() { if (!timer) timer = setTimeout(() => store.saveNow(), 150); },
     writeImage(name, buf) { fs.writeFileSync(path.join(store.images, name), buf); return buf.length; },
     removeImage(name) { fs.rmSync(path.join(store.images, path.basename(name)), { force: true }); },
+    readImage(name) { return fs.readFileSync(path.join(store.images, path.basename(name))); },
     imagePath(name) { return path.join(store.images, path.basename(name)); },
   };
   store.saveNow();

@@ -7,6 +7,10 @@ import path from 'node:path';
 import * as net from './net.mjs';
 
 const { userError } = net;
+export const trust = net.trust;
+// Pictures must come over https, or from a bridge you added yourself in Settings.
+const okMedia = u => /^https:\/\//i.test(u || '') || (/^http:\/\//i.test(u || '') && net.isTrusted(u));
+const BRIDGE_HINT = ' If you run a feed bridge like RSSHub or RSS-Bridge on your own server, add it under Settings, then paste the feed link it makes for that account.';
 const ADS = /(#ad\b|#ads\b|#sponsored|\bsponsored\b|\bpromo code\b|\bdiscount code\b|\buse (my )?code\b|\baffiliate\b|\blink in bio\b|\d+% off\b|\bshop now\b)/i;
 const ADULT = new Set(['porn', 'sexual', 'nudity', 'graphic-media', 'gore', 'sexual-figurative']);
 const IMG = /\.(jpe?g|png|gif|webp|avif)(\?|$)/i, VID = /\.(mp4|webm|gifv)(\?|$)/i;
@@ -34,8 +38,10 @@ export function parse(input) {
   if ((m = s.match(/^https?:\/\/([^/]+)\/@([\w.-]+)(?:@([\w.-]+))?\/?$/i))) return { type: 'mastodon', ref: `${host(m[1])}|${name(m[2])}${m[3] ? '@' + host(m[3]) : ''}` };
   if ((m = s.match(/^@([\w.-]+)@([\w.-]+\.[a-z]+)$/i))) return { type: 'mastodon', ref: `${host(m[2])}|${name(m[1])}` };
   if ((m = s.match(/^(?:https?:\/\/)?(?:www\.)?tumblr\.com\/(?:blog\/(?:view\/)?)?([\w-]+)/i)) || (m = s.match(/^(?:https?:\/\/)?([\w-]+)\.tumblr\.com\/?$/i))) return { type: 'tumblr', ref: name(m[1].toLowerCase()) };
-  if (/^https?:\/\/(?:www\.|old\.)?reddit\.com\//i.test(s) || /^\/?r\/\w+$/i.test(s)) throw userError('Reddit only shows posts to apps that sign in, so Zom’s Feed can’t follow Reddit.');
-  if (/^https?:\/\/(?:www\.)?(instagram|tiktok|x|twitter|facebook|threads|pinterest|9gag|ifunny|imgur)\.(com|net|co)\//i.test(s)) throw userError('That site only shows posts to people who sign in, so Zom’s Feed can’t follow it.');
+  // A feed from your own bridge (RSSHub, RSS-Bridge and the like) may be plain http on your network.
+  if (/^https?:\/\//i.test(s) && net.isTrusted(s)) return { type: 'rss', ref: s, bridge: true };
+  if (/^https?:\/\/(?:www\.|old\.)?reddit\.com\//i.test(s) || /^\/?r\/\w+$/i.test(s)) throw userError('Reddit only shows posts to apps that sign in, so Zom’s Feed can’t read it directly.' + BRIDGE_HINT);
+  if (/^https?:\/\/(?:www\.)?(instagram|tiktok|x|twitter|facebook|threads|pinterest|9gag|ifunny|imgur)\.(com|net|co)\//i.test(s)) throw userError('That site only shows posts to people who sign in, so Zom’s Feed can’t read it directly.' + BRIDGE_HINT);
   if (/^https:\/\//i.test(s)) return { type: 'rss', ref: s };
   if (/^http:\/\//i.test(s)) throw userError('Only https addresses are allowed.');
   return { type: 'bluesky', ref: bskyActor(s) };
@@ -52,6 +58,12 @@ export function bskyActor(input) {
 function bskyPost(p) {
   const e = p.embed?.$type?.includes('recordWithMedia') ? p.embed.media : p.embed;
   const media = (e?.images || []).slice(0, 4).map(im => ({ url: im.fullsize || im.thumb, kind: 'image', w: im.aspectRatio?.width || 0, h: im.aspectRatio?.height || 0, alt: (im.alt || '').slice(0, 500) }));
+  // GIFs picked in the Bluesky app arrive as a link to the GIF itself (usually from Tenor).
+  const ex = e?.external;
+  if (!media.length && ex?.uri && /\.gif(\?|$)/i.test(ex.uri)) {
+    const q = (() => { try { return new URL(ex.uri).searchParams; } catch { return new URLSearchParams(); } })();
+    media.push({ url: ex.uri, kind: 'image', w: +q.get('ww') || 0, h: +q.get('hh') || 0, alt: (ex.description || ex.title || '').slice(0, 500) });
+  }
   const labels = [...(p.labels || []), ...(p.author.labels || [])].map(l => l.val).filter(v => ADULT.has(v));
   const text = (p.record?.text || '').slice(0, 2000), rkey = p.uri.split('/').pop();
   return { key: hash(p.uri), at: ts(p.indexedAt), text, media, ad: isAd(text, ...media.map(m => m.alt)), nsfw: labels.length > 0, labels, link: `https://bsky.app/profile/${p.author.handle}/post/${rkey}`, score: (p.likeCount || 0) + (p.repostCount || 0), author: p.author.displayName || p.author.handle, reply: !!p.record?.reply };
@@ -99,11 +111,11 @@ export function parseFeed(xml, base) {
     for (const t of body.match(/<(video|source)\b[^>]*>/gi) || []) { const u = (t.match(/\ssrc=["']([^"']+)["']/i) || [])[1]; if (u && VID.test(u)) urls.push({ url: entity(u), kind: 'video' }); }
     if (!urls.length) for (const u of attr(x, 'media:thumbnail', 'url')) urls.push({ url: entity(u), kind: 'image' });
     const seen = new Set(), media = [];
-    for (const m of urls) { if (!m.kind || seen.has(m.url)) continue; try { m.url = new URL(m.url, base).href; } catch { continue; } if (!m.url.startsWith('https://')) continue; seen.add(m.url); media.push({ w: 0, h: 0, alt: '', ...m }); }
+    for (const m of urls) { if (!m.kind || seen.has(m.url)) continue; try { m.url = new URL(m.url, base).href; } catch { continue; } if (!okMedia(m.url)) continue; seen.add(m.url); media.push({ w: 0, h: 0, alt: '', ...m }); }
     const title = plain(tag(x, 'title')), words = plain(body);
     const text = (title && !words.startsWith(title.slice(0, 30)) && !/^photo$/i.test(title) ? title + (words ? '\n' + words : '') : words || title).slice(0, 2000);
     const cats = (x.match(/<category\b[^>]*>([\s\S]*?)<\/category>/gi) || []).map(c => plain(c).toLowerCase());
-    return { key: hash(entity(tag(x, 'guid') || tag(x, 'id')) || link || text), at: ts(tag(x, 'pubDate') || tag(x, 'published') || tag(x, 'updated') || tag(x, 'dc:date')), text, media: media.slice(0, 4), ad: isAd(text), nsfw: cats.some(c => /^(nsfw|18\+|mature|explicit)$/.test(c)), labels: [], link: /^https:\/\//.test(link) ? link : '', score: 0, author: plain(tag(x, 'dc:creator') || tag(tag(x, 'author'), 'name') || '') };
+    return { key: hash(entity(tag(x, 'guid') || tag(x, 'id')) || link || text), at: ts(tag(x, 'pubDate') || tag(x, 'published') || tag(x, 'updated') || tag(x, 'dc:date')), text, media: media.slice(0, 4), ad: isAd(text), nsfw: cats.some(c => /^(nsfw|18\+|mature|explicit)$/.test(c)), labels: [], link: /^https?:\/\//.test(link) && okMedia(link) ? link : '', score: 0, author: plain(tag(x, 'dc:creator') || tag(tag(x, 'author'), 'name') || '') };
   });
 }
 
@@ -195,7 +207,7 @@ export async function posts(src, since = 0, opt = {}) {
   }
   // Hot and top lists aren't in time order, so for those everything not seen before counts as new.
   const ranked = src.type === 'lemmy' && sort !== 'new';
-  for (const p of list) p.media = p.media.filter(m => /^https:\/\//i.test(m.url || ''));
+  for (const p of list) p.media = p.media.filter(m => okMedia(m.url));
   return list.filter(p => p.media.length && !p.reply && (ranked || p.at > since)).sort((x, y) => x.at - y.at);
 }
 
