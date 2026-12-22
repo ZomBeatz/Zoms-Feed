@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (2026-12-22)
+
+- Fixed: the app stopped as soon as a browser opened the manager or a feed, because the home screen app file (the manifest) wasn't sent correctly. One bad request can no longer stop the whole app.
+- Fixed: `npm test` didn't run any tests on Node.js 22.
+- Runs on a homelab server with no screen: it prints a link to manage it from another device, takes `--url` (or `ZOMS_FEED_URL`) for the address phones use, accepts names on your own network, and every option can be set with environment variables.
+- Docker and docker compose files, and a systemd example.
+- A reverse proxy on the same computer no longer makes every visitor a manager.
+- Feed bridges: add your own RSSHub or RSS-Bridge in Settings to follow Instagram, X, Facebook and other sites that need a sign-in.
+- Optional AI check: your own Ollama server looks at new pictures before they reach curated feeds, and anything it isn't sure about waits for you.
+- GIFs posted from the Bluesky GIF picker now come in.
+- Old posts are cleared every hour, even when nothing new is coming in.
+
 ## 0.2.0 (2026-12-15)
 
 - New sources: Lemmy communities, Mastodon accounts and hashtags, Bluesky custom feeds, Tumblr blogs, any RSS or Atom feed, and folders on this computer. Quick add suggestions.

@@ -3,6 +3,8 @@
 //   node server/index.mjs            your real feed, saved in ./data
 //   node server/index.mjs --demo     made-up demo, never goes online, thrown away when you stop it
 // Options: --port 4870  --data ./data  --lan (let phones and tablets on your Wi-Fi open feeds)
+//          --url http://homelab.lan:4870 (the address other devices use, for links and QR codes)
+// Each option can also be set with ZOMS_FEED_PORT, ZOMS_FEED_DATA, ZOMS_FEED_LAN=1 and ZOMS_FEED_URL.
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,12 +21,20 @@ const WEB = path.join(ROOT, 'web');
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf('--' + name); return i < 0 ? dflt : args[i + 1]; };
 const flag = name => args.includes('--' + name);
-if (flag('help')) { console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 6).map(l => l.replace(/^\/\/ ?/, '')).join('\n')); process.exit(0); }
+if (flag('help')) { console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 8).map(l => l.replace(/^\/\/ ?/, '')).join('\n')); process.exit(0); }
 
+const env = process.env;
 const DEMO = flag('demo');
-const LAN = flag('lan');
-const PORT = +opt('port', process.env.PORT || (DEMO ? 4871 : 4870));
-const DATA = DEMO ? fs.mkdtempSync(path.join(os.tmpdir(), 'zoms-feed-demo-')) : path.resolve(opt('data', process.env.ZOMS_FEED_DATA || path.join(ROOT, 'data')));
+const LAN = flag('lan') || /^(1|true|yes)$/i.test(env.ZOMS_FEED_LAN || '');
+const PORT = +opt('port', env.ZOMS_FEED_PORT || env.PORT || (DEMO ? 4871 : 4870));
+// The address phones and other computers use to reach this one, when "localhost" or the Wi-Fi
+// address isn't right: a name like http://homelab.lan:4870, or the address of a reverse proxy.
+const PUBLIC = (() => {
+  const v = opt('url', env.ZOMS_FEED_URL || ''); if (!v) return '';
+  try { const u = new URL(v); if (!/^https?:$/.test(u.protocol)) throw 0; return u.origin; }
+  catch { console.error(`--url should look like http://homelab.lan:${PORT}`); process.exit(1); }
+})();
+const DATA = DEMO ? fs.mkdtempSync(path.join(os.tmpdir(), 'zoms-feed-demo-')) : path.resolve(opt('data', env.ZOMS_FEED_DATA || path.join(ROOT, 'data')));
 
 const store = openStore(DATA);
 const feed = Feed(store, DEMO ? demoSource() : { ...sources, sniff });
@@ -34,10 +44,18 @@ if (DEMO) await seedDemo(store, feed);
 // Managing works from this computer. From another device it needs the manager link (it holds a key).
 // A feed link (/f/...) only opens that one person's feed.
 const loopback = a => a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+// A request passed along by a reverse proxy on this computer also comes from 127.0.0.1, so it
+// only counts as "this computer" when no proxy says it came from somewhere else.
+const proxied = req => !!(req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip']);
 const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map(c => c.split('=')).find(([k]) => k === name)?.[1];
-const isManager = req => loopback(req.socket.remoteAddress) || cookie(req, 'zf_key') === store.data.managerKey;
-const hostOK = req => { const h = (req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, ''); return h === 'localhost' || h.endsWith('.localhost') || /^[\d.]+$/.test(h) || h.includes(':') || (LAN && h.endsWith('.local')); };
-const sameOrigin = req => !req.headers.origin || req.headers.origin.replace(/^https?:\/\//, '') === req.headers.host;
+const isManager = req => (loopback(req.socket.remoteAddress) && !proxied(req)) || cookie(req, 'zf_key') === store.data.managerKey;
+// Names that only exist on your own network. Anything else is refused, so a website can't point a
+// name it owns at this computer and talk to Zom's Feed through your browser.
+const LOCAL_NAME = /(^[a-z0-9-]+$)|\.(local|lan|home|home\.arpa|internal|localdomain|intranet)$/i;
+const PUBLIC_HOST = PUBLIC && new URL(PUBLIC).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+const hostName = req => (req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+const hostOK = req => { const h = hostName(req); return h === 'localhost' || h.endsWith('.localhost') || /^[\d.]+$/.test(h) || h.includes(':') || h === PUBLIC_HOST || (LAN && LOCAL_NAME.test(h)); };
+const sameOrigin = req => !req.headers.origin || req.headers.origin.replace(/^https?:\/\//, '') === req.headers.host || (PUBLIC && req.headers.origin === PUBLIC);
 
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', json: 'application/json', webmanifest: 'application/manifest+json', txt: 'text/plain; charset=utf-8' };
 const HEAD = {
@@ -46,7 +64,7 @@ const HEAD = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 function send(res, status, body, type = 'json', extra = {}) {
-  const data = type === 'json' ? JSON.stringify(body) : body;
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, { ...HEAD, 'Content-Type': TYPES[type] || 'application/octet-stream', 'Cache-Control': 'no-store', ...extra });
   res.end(data);
 }
@@ -73,7 +91,10 @@ async function body(req) {
 }
 // Links for other devices use this computer's Wi-Fi address, since "localhost" only works here.
 const lanIp = () => Object.values(os.networkInterfaces()).flat().find(i => i?.family === 'IPv4' && !i.internal)?.address;
-const base = req => LAN && lanIp() ? `http://${lanIp()}:${PORT}` : `http://${req.headers.host}`;
+const isLocalHost = h => h === 'localhost' || h.endsWith('.localhost') || h.startsWith('127.') || h === '::1';
+// The address to put in links: the one you set with --url, or the one this page was opened with.
+// Opened as "localhost" with --lan, links use this computer's Wi-Fi address so phones can open them.
+const base = req => PUBLIC ? PUBLIC : LAN && isLocalHost(hostName(req)) && lanIp() ? `http://${lanIp()}:${PORT}` : `http://${req.headers.host}`;
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -119,7 +140,9 @@ const server = http.createServer(async (req, res) => {
     send(res, 404, p.startsWith('/api/') ? { error: 'Not found.' } : 'Not found', p.startsWith('/api/') ? 'json' : 'html');
   } catch (e) {
     if (!e.status) console.error(e);
-    send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the computer running Zom’s Feed.' });
+    // One bad request must never stop the whole app.
+    if (res.headersSent) return res.destroy();
+    try { send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the computer running Zom’s Feed.' }); } catch { res.destroy(); }
   }
 });
 
@@ -129,12 +152,19 @@ const tick = () => {
   if (Date.now() - store.data.lastPull >= store.data.settings.hours * 36e5) feed.pull().then(r => r.added && console.log(`${new Date().toLocaleTimeString()}  ${r.added} new post(s)`)).catch(e => console.error('Check failed:', e.message));
 };
 setInterval(tick, 5 * 60e3).unref();
+// Clear out old posts every hour too, even when nothing new is coming in.
+setInterval(() => { try { feed.tidy(); store.save(); } catch (e) { console.error('Tidy failed:', e.message); } }, 60 * 60e3).unref();
 
 server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
-  const ip = lanIp();
+  const ip = lanIp(), where = PUBLIC || (LAN && ip ? `http://${ip}:${PORT}` : '');
   console.log(`\nZom's Feed ${DEMO ? 'demo ' : ''}is running.\n`);
-  console.log(`  Manage it:   http://localhost:${PORT}/`);
-  if (LAN && ip) console.log(`  On your Wi-Fi: http://${ip}:${PORT}/  (feeds work there; managing needs the manager link from Settings)`);
+  console.log(`  Manage it on this computer:   http://localhost:${PORT}/`);
+  if (where) {
+    console.log(`  Feeds on your network:        ${where}/`);
+    // A server with no screen (a homelab box, Docker) needs this to be managed at all.
+    console.log(`  Manage it from another device, open this once there (keep it private):\n    ${where}/?key=${store.data.managerKey}`);
+    if (!PUBLIC && fs.existsSync('/.dockerenv')) console.log('  Running in Docker? Set ZOMS_FEED_URL to the address your phone uses, like http://192.168.1.20:4870');
+  }
   console.log(DEMO ? '\n  Demo: made-up data, nothing goes online, everything is thrown away when you stop it.' : `\n  Data folder: ${DATA}`);
   console.log('  Stop it with Ctrl+C.\n');
   setTimeout(tick, 3000).unref();
