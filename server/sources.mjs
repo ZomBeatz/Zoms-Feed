@@ -1,234 +1,153 @@
-// Readers for every kind of place Zom's Feed can follow. All of them only read public posts,
-// and all of them go online through net.mjs. Each one turns posts into the same shape:
-//   { key, at, text, media: [{ url, kind: 'image'|'video', w, h, alt }], ad, nsfw, labels, link, score, author }
-import crypto from 'node:crypto';
+// The front door to every service. Works out what was pasted, looks sources up, searches for new ones,
+// and reads posts. Each service lives in services/, and services/common.mjs explains how to add one.
+// They only read public posts, and they all go online through net.mjs.
 import fs from 'node:fs';
-import path from 'node:path';
+import { isIP } from 'node:net';
 import * as net from './net.mjs';
+import bluesky, { videoAddress } from './services/bluesky.mjs';
+import fediverse, { peertubeAddress } from './services/fediverse.mjs';
+import feeds from './services/feeds.mjs';
+import collections from './services/collections.mjs';
+import folder from './services/folder.mjs';
+import { entity, noCodes } from './services/common.mjs';
 
 const { userError } = net;
-export const trust = net.trust;
-// Pictures must come over https, or from a bridge you added yourself in Settings.
-const okMedia = u => /^https:\/\//i.test(u || '') || (/^http:\/\//i.test(u || '') && net.isTrusted(u));
-const BRIDGE_HINT = ' If you run a feed bridge like RSSHub or RSS-Bridge on your own server, add it under Settings, then paste the feed link it makes for that account.';
-const ADS = /(#ad\b|#ads\b|#sponsored|\bsponsored\b|\bpromo code\b|\bdiscount code\b|\buse (my )?code\b|\baffiliate\b|\blink in bio\b|\d+% off\b|\bshop now\b)/i;
-const ADULT = new Set(['porn', 'sexual', 'nudity', 'graphic-media', 'gore', 'sexual-figurative']);
-const IMG = /\.(jpe?g|png|gif|webp|avif)(\?|$)/i, VID = /\.(mp4|webm|gifv)(\?|$)/i;
-const hash = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
-const host = h => { const s = String(h || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(s)) throw userError('That doesn’t look like a website name.'); return s; };
-const name = s => { if (!/^[\w.-]{1,80}$/.test(s)) throw userError('That name has characters Zom’s Feed can’t use.'); return s; };
-const entity = s => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|#39|nbsp);/gi, (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'", nbsp: ' ' })[e.toLowerCase()] ?? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : +e.slice(1)));
-export const plain = html => entity(String(html || '').replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^>]+>/g, '')).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 2000);
-const isAd = (...t) => ADS.test(t.join(' '));
-const ts = s => Date.parse(s) || 0;
+export const { sniff, trust } = net;
+// Everything comes over https, or from a bridge you added yourself in Settings.
+const okUrl = u => /^https:\/\//i.test(u || '') || net.isTrusted(u);
+const secure = s => net.isTrusted(s) ? s : s.replace(/^http:/i, 'https:');
+const all = [...folder, ...bluesky.filter(t => !t.last), ...collections, ...feeds.filter(t => !t.last), ...fediverse, ...bluesky.filter(t => t.last), ...feeds.filter(t => t.last)];
+const TYPES = Object.fromEntries(all.map(t => [t.type, t]));
+const kind = type => TYPES[type] || (() => { throw userError('Zom’s Feed doesn’t know that kind of source.'); })();
 
-// ---------------- what was pasted? ----------------
-// Accepts links, handles, "c/memes@lemmy.world", "#memes@mastodon.social", "@user@server", "name.tumblr.com", a feed URL, or a folder path.
-export function parse(input) {
-  let s = String(input || '').trim();
+export const KINDS = Object.fromEntries(all.map(t => [t.type, t.label]));
+// The ones people know best come first.
+const KNOWN = ['bluesky', 'lemmy', 'mastodon-tag', 'mastodon', 'rss', 'tumblr', 'pinterest', 'folder', 'animals', 'coub-tag', 'mastodon-trends', 'deviantart', 'artstation', 'flickr-tag'], place = t => (KNOWN.indexOf(t.type) + 1) || 99;
+export const HELP = all.filter(t => t.help).sort((a, b) => place(a) - place(b)).map(t => t.help);
+// What the rest of the app needs to know about a source's type.
+export const traits = c => { const t = TYPES[c.type] || {}; return { sorts: t.sorts || null, likes: !!t.likes, ageless: !!t.ageless, ranked: !!(t.ageless || t.ranked?.(c.sort || 'hot')) }; };
+
+// Places that only show posts to people or apps that sign in. Zom's Feed never signs in, so it leaves them alone.
+const SHUT = [
+  [/^(https?:\/\/)?((www|old|new|m)\.)?(reddit\.com|redd\.it)\/|^\/?r\/\w+$/i, 'Reddit only shows posts to apps that sign in, so Zom’s Feed can’t read it directly. Lemmy has many of the same communities: search for the subject below.'],
+  [/^(https?:\/\/)?(www\.|m\.|mobile\.)?(instagram|tiktok|x|twitter|facebook|fb|9gag|ifunny|imgur|snapchat|linkedin|discord|giphy|tenor)\.(com|net|co|gg)(\/|$)/i, 'That site only shows posts to people or apps that sign in, so Zom’s Feed can’t read it directly. If you run a feed bridge like RSSHub or RSS-Bridge on your own server, add it in Settings, then paste the feed link it makes for that account.'],
+  [/^(https?:\/\/)?(www\.|m\.)?(youtube\.com|youtu\.be)\//i, 'YouTube doesn’t let other apps play its videos outside its own player, so Zom’s Feed can’t follow it. PeerTube and Odysee work.'],
+];
+// Every type that could be what was pasted, best guess first.
+export function guesses(input) {
+  const s = String(input || '').trim();
   if (!s) throw userError('Paste a link, handle or name.');
-  if (s.startsWith('/') || s.startsWith('~/') || /^[A-Za-z]:\\/.test(s)) return { type: 'folder', ref: s.replace(/^~(?=\/)/, process.env.HOME || '~') };
-  let m;
-  if ((m = s.match(/^https?:\/\/(?:www\.)?bsky\.app\/profile\/([^/?#]+)\/feed\/([^/?#]+)/i))) return { type: 'bluesky-feed', ref: `${decodeURIComponent(m[1])}|${name(m[2])}` };
-  if ((m = s.match(/^https?:\/\/(?:www\.)?bsky\.app\/profile\/([^/?#]+)/i))) return { type: 'bluesky', ref: bskyActor(decodeURIComponent(m[1])) };
-  if ((m = s.match(/^https?:\/\/([^/]+)\/c\/([\w.-]+)(?:@([\w.-]+))?/i))) return { type: 'lemmy', ref: `${host(m[1])}|${name(m[2])}${m[3] ? '@' + host(m[3]) : ''}` };
-  if ((m = s.match(/^[!]?(?:c\/)?([\w.-]+)@([\w.-]+\.[a-z]+)$/i)) && (s.startsWith('c/') || s.startsWith('!'))) return { type: 'lemmy', ref: `${host(m[2])}|${name(m[1])}` };
-  if ((m = s.match(/^https?:\/\/([^/]+)\/tags\/([\w]+)/i))) return { type: 'mastodon-tag', ref: `${host(m[1])}|${name(m[2])}` };
-  if ((m = s.match(/^#(\w+)(?:@([\w.-]+\.[a-z]+))?$/i))) return { type: 'mastodon-tag', ref: `${host(m[2] || 'mastodon.social')}|${name(m[1])}` };
-  if ((m = s.match(/^https?:\/\/([^/]+)\/@([\w.-]+)(?:@([\w.-]+))?\/?$/i))) return { type: 'mastodon', ref: `${host(m[1])}|${name(m[2])}${m[3] ? '@' + host(m[3]) : ''}` };
-  if ((m = s.match(/^@([\w.-]+)@([\w.-]+\.[a-z]+)$/i))) return { type: 'mastodon', ref: `${host(m[2])}|${name(m[1])}` };
-  if ((m = s.match(/^(?:https?:\/\/)?(?:www\.)?tumblr\.com\/(?:blog\/(?:view\/)?)?([\w-]+)/i)) || (m = s.match(/^(?:https?:\/\/)?([\w-]+)\.tumblr\.com\/?$/i))) return { type: 'tumblr', ref: name(m[1].toLowerCase()) };
-  // A feed from your own bridge (RSSHub, RSS-Bridge and the like) may be plain http on your network.
-  if (/^https?:\/\//i.test(s) && net.isTrusted(s)) return { type: 'rss', ref: s, bridge: true };
-  if (/^https?:\/\/(?:www\.|old\.)?reddit\.com\//i.test(s) || /^\/?r\/\w+$/i.test(s)) throw userError('Reddit only shows posts to apps that sign in, so Zom’s Feed can’t read it directly.' + BRIDGE_HINT);
-  if (/^https?:\/\/(?:www\.)?(instagram|tiktok|x|twitter|facebook|threads|pinterest|9gag|ifunny|imgur)\.(com|net|co)\//i.test(s)) throw userError('That site only shows posts to people who sign in, so Zom’s Feed can’t read it directly.' + BRIDGE_HINT);
-  if (/^https:\/\//i.test(s)) return { type: 'rss', ref: s };
-  if (/^http:\/\//i.test(s)) throw userError('Only https addresses are allowed.');
-  return { type: 'bluesky', ref: bskyActor(s) };
+  // A feed from your own bridge may be plain http, on your own network.
+  if (/^https?:\/\//i.test(s) && net.isTrusted(s)) return [{ type: 'rss', ref: s }];
+  for (const [rx, why] of SHUT) if (rx.test(s)) throw userError(why);
+  const ip = (s.match(/^https?:\/\/\[?([\d.]+|[\da-f:]+)\]?(?::\d+)?(?:\/|$)/i) || [])[1];
+  if (ip && isIP(ip) && !net.isPublicIP(ip)) throw userError('That address is on your own network. If it’s a feed bridge you run, add it in Settings first, under Feed bridges.');
+  if (/^http:\/\//i.test(s)) return guesses(secure(s));
+  const out = all.map(t => ({ type: t.type, ref: t.match(s) })).filter(g => g.ref);
+  if (!out.length) throw userError(/\s/.test(s) || !/[./@#:]/.test(s) ? 'That isn’t a link or a handle. Use the search to look for a word.' : 'Zom’s Feed doesn’t know that one. Try a link, a handle, or the search.');
+  return out;
 }
+export const parse = input => guesses(input)[0];
 
-// ---------------- Bluesky ----------------
-const BSKY = 'https://public.api.bsky.app/xrpc/';
-export function bskyActor(input) {
-  const s = String(input || '').trim().replace(/^@/, '').toLowerCase();
-  if (/^did:(plc|web):[a-z0-9._:-]+$/.test(s)) return s;
-  if (/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(s)) return s;
-  throw userError('That doesn’t look like a handle or link Zom’s Feed knows. Try name.bsky.social, c/memes@lemmy.world, #memes@mastodon.social, a Tumblr name or a feed link.');
-}
-function bskyPost(p) {
-  const e = p.embed?.$type?.includes('recordWithMedia') ? p.embed.media : p.embed;
-  const media = (e?.images || []).slice(0, 4).map(im => ({ url: im.fullsize || im.thumb, kind: 'image', w: im.aspectRatio?.width || 0, h: im.aspectRatio?.height || 0, alt: (im.alt || '').slice(0, 500) }));
-  // GIFs picked in the Bluesky app arrive as a link to the GIF itself (usually from Tenor).
-  const ex = e?.external;
-  if (!media.length && ex?.uri && /\.gif(\?|$)/i.test(ex.uri)) {
-    const q = (() => { try { return new URL(ex.uri).searchParams; } catch { return new URLSearchParams(); } })();
-    media.push({ url: ex.uri, kind: 'image', w: +q.get('ww') || 0, h: +q.get('hh') || 0, alt: (ex.description || ex.title || '').slice(0, 500) });
-  }
-  const labels = [...(p.labels || []), ...(p.author.labels || [])].map(l => l.val).filter(v => ADULT.has(v));
-  const text = (p.record?.text || '').slice(0, 2000), rkey = p.uri.split('/').pop();
-  return { key: hash(p.uri), at: ts(p.indexedAt), text, media, ad: isAd(text, ...media.map(m => m.alt)), nsfw: labels.length > 0, labels, link: `https://bsky.app/profile/${p.author.handle}/post/${rkey}`, score: (p.likeCount || 0) + (p.repostCount || 0), author: p.author.displayName || p.author.handle, reply: !!p.record?.reply };
-}
-
-// ---------------- Lemmy ----------------
-function lemmyPost(v, base) {
-  const p = v.post, u = p.url || '', ct = p.url_content_type || '';
-  const media = [];
-  if (u && (ct.startsWith('video/') || VID.test(u))) media.push({ url: u.replace(/\.gifv$/, '.mp4'), kind: 'video', alt: p.alt_text || '' });
-  else if (u && (ct.startsWith('image/') || IMG.test(u))) media.push({ url: u, kind: 'image', alt: p.alt_text || '' });
-  else if (p.thumbnail_url && !u) media.push({ url: p.thumbnail_url, kind: 'image', alt: '' });
-  const text = [p.name, p.body && p.body.length < 300 ? p.body : ''].filter(Boolean).join('\n').slice(0, 2000);
-  return { key: hash(p.ap_id || base + p.id), at: ts(p.published), text, media, ad: isAd(text), nsfw: !!(p.nsfw || v.community?.nsfw), labels: [], link: p.ap_id || '', score: v.counts?.score || 0, author: v.creator?.display_name || v.creator?.name || '', pinned: !!(p.featured_community || p.featured_local) };
-}
-
-// ---------------- Mastodon and the wider fediverse ----------------
-function mastoPost(s) {
-  const st = s.reblog || s;
-  const media = (st.media_attachments || []).slice(0, 4).map(m => ({ url: m.url, kind: m.type === 'image' ? 'image' : m.type === 'gifv' || m.type === 'video' ? 'video' : '', w: m.meta?.original?.width || 0, h: m.meta?.original?.height || 0, alt: (m.description || '').slice(0, 500), loop: m.type === 'gifv' })).filter(m => m.kind && m.url);
-  const text = plain(st.content);
-  return { key: hash(st.uri || st.url), at: ts(st.created_at), text, media, ad: isAd(text), nsfw: !!st.sensitive, labels: st.sensitive && st.spoiler_text ? [st.spoiler_text.slice(0, 60)] : [], link: st.url || st.uri || '', score: (st.favourites_count || 0) + (st.reblogs_count || 0), author: st.account?.display_name || st.account?.acct || '', reply: !!st.in_reply_to_id, boost: !!s.reblog };
-}
-
-// ---------------- RSS, Atom and Tumblr ----------------
-const tag = (x, t) => { const m = x.match(new RegExp(`<${t}(?:\\s[^>]*)?>([\\s\\S]*?)</${t}>`, 'i')); return m ? m[1] : ''; };
-const attr = (x, t, a) => [...x.matchAll(new RegExp(`<${t}\\b[^>]*>`, 'gi'))].map(m => (m[0].match(new RegExp(`\\s${a}=["']([^"']+)["']`, 'i')) || [])[1]).filter(Boolean);
-function bestFromImg(tagHtml) {
-  const src = (tagHtml.match(/\ssrc=["']([^"']+)["']/i) || [])[1];
-  const set = (tagHtml.match(/\ssrcset=["']([^"']+)["']/i) || [])[1];
-  if (!set) return src;
-  return set.split(',').map(s => s.trim().split(/\s+/)).map(([u, w]) => [u, parseInt(w) || 0]).sort((a, b) => b[1] - a[1])[0][0] || src;
-}
-export function parseFeed(xml, base) {
-  const items = xml.match(/<item\b[\s\S]*?<\/item>/gi) || xml.match(/<entry\b[\s\S]*?<\/entry>/gi) || [];
-  return items.slice(0, 40).map(x => {
-    const body = entity(tag(x, 'content:encoded') || tag(x, 'content') || tag(x, 'description') || tag(x, 'summary'));
-    const link = entity(tag(x, 'link')).trim() || attr(x, 'link', 'href')[0] || '';
-    const urls = [];
-    for (const t of x.match(/<(media:content|enclosure)\b[^>]*>/gi) || []) {
-      const u = (t.match(/\surl=["']([^"']+)["']/i) || [])[1], ty = (t.match(/\stype=["']([^"']+)["']/i) || [])[1] || '';
-      if (u) urls.push({ url: entity(u), kind: ty.startsWith('video') || VID.test(u) ? 'video' : ty.startsWith('image') || IMG.test(u) ? 'image' : '' });
-    }
-    for (const t of body.match(/<img\b[^>]*>/gi) || []) { const u = bestFromImg(t); if (u) urls.push({ url: entity(u), kind: 'image', alt: entity((t.match(/\salt=["']([^"']*)["']/i) || [])[1] || '') }); }
-    for (const t of body.match(/<(video|source)\b[^>]*>/gi) || []) { const u = (t.match(/\ssrc=["']([^"']+)["']/i) || [])[1]; if (u && VID.test(u)) urls.push({ url: entity(u), kind: 'video' }); }
-    if (!urls.length) for (const u of attr(x, 'media:thumbnail', 'url')) urls.push({ url: entity(u), kind: 'image' });
-    const seen = new Set(), media = [];
-    for (const m of urls) { if (!m.kind || seen.has(m.url)) continue; try { m.url = new URL(m.url, base).href; } catch { continue; } if (!okMedia(m.url)) continue; seen.add(m.url); media.push({ w: 0, h: 0, alt: '', ...m }); }
-    const title = plain(tag(x, 'title')), words = plain(body);
-    const text = (title && !words.startsWith(title.slice(0, 30)) && !/^photo$/i.test(title) ? title + (words ? '\n' + words : '') : words || title).slice(0, 2000);
-    const cats = (x.match(/<category\b[^>]*>([\s\S]*?)<\/category>/gi) || []).map(c => plain(c).toLowerCase());
-    return { key: hash(entity(tag(x, 'guid') || tag(x, 'id')) || link || text), at: ts(tag(x, 'pubDate') || tag(x, 'published') || tag(x, 'updated') || tag(x, 'dc:date')), text, media: media.slice(0, 4), ad: isAd(text), nsfw: cats.some(c => /^(nsfw|18\+|mature|explicit)$/.test(c)), labels: [], link: /^https?:\/\//.test(link) && okMedia(link) ? link : '', score: 0, author: plain(tag(x, 'dc:creator') || tag(tag(x, 'author'), 'name') || '') };
-  });
-}
-
-// ---------------- a folder on this computer ----------------
-const LOCAL = /\.(jpe?g|png|gif|webp|avif|mp4|webm)$/i;
-function folderPosts(dir, since) {
-  let names;
-  try { names = fs.readdirSync(dir); } catch { throw userError('Can’t open that folder. Check the path, and that it’s a folder.'); }
-  return names.filter(n => LOCAL.test(n) && !n.startsWith('.')).map(n => {
-    const p = path.join(dir, n), st = fs.statSync(p, { throwIfNoEntry: false });
-    if (!st?.isFile() || st.size > 40e6) return null;
-    return { key: hash(p + st.size), at: st.mtimeMs, text: '', media: [{ url: 'file:' + p, kind: /\.(mp4|webm)$/i.test(n) ? 'video' : 'image', w: 0, h: 0, alt: n.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') }], ad: false, nsfw: false, labels: [], link: '', score: 0, author: '' };
-  }).filter(x => x && x.at > since).sort((a, b) => a.at - b.at).slice(-3000);
-}
-
-// ---------------- the shared front door ----------------
-export const KINDS = {
-  'bluesky': 'Bluesky account', 'bluesky-feed': 'Bluesky feed', 'lemmy': 'Lemmy community', 'mastodon': 'Mastodon account',
-  'mastodon-tag': 'Mastodon hashtag', 'tumblr': 'Tumblr blog', 'rss': 'Website feed', 'folder': 'Folder on this computer',
-};
-
-// Look a source up before following it: is it real, what's it called, what's its web page?
+// Looks a source up before following it: is it real, what's it called, what's its web page?
 export async function profile(input) {
-  const s = typeof input === 'string' ? parse(input) : input;
-  const [a, b] = s.ref.split('|');
-  switch (s.type) {
-    case 'bluesky': {
-      const p = await net.json(BSKY + 'app.bsky.actor.getProfile?actor=' + encodeURIComponent(s.ref)).catch(e => { throw e.status === 400 ? userError('Bluesky has no account by that name.') : e; });
-      return { ...s, ref: p.did, name: p.displayName || p.handle, handle: p.handle, url: `https://bsky.app/profile/${p.handle}`, warn: (p.labels || []).some(l => ADULT.has(l.val)) ? 'Bluesky marks this account as adult.' : '' };
-    }
-    case 'bluesky-feed': {
-      const did = a.startsWith('did:') ? a : (await net.json(BSKY + 'com.atproto.identity.resolveHandle?handle=' + encodeURIComponent(bskyActor(a)))).did;
-      const uri = `at://${did}/app.bsky.feed.generator/${b}`;
-      const g = await net.json(BSKY + 'app.bsky.feed.getFeedGenerator?feed=' + encodeURIComponent(uri));
-      return { ...s, ref: uri, name: g.view?.displayName || b, handle: g.view?.creator?.handle || '', url: `https://bsky.app/profile/${did}/feed/${b}` };
-    }
-    case 'lemmy': {
-      const c = await net.json(`https://${a}/api/v3/community?name=${encodeURIComponent(b)}`);
-      const v = c.community_view?.community; if (!v) throw userError('That Lemmy community wasn’t found.');
-      return { ...s, name: v.title || v.name, handle: `c/${b}${b.includes('@') ? '' : '@' + a}`, url: v.actor_id || `https://${a}/c/${b}`, warn: v.nsfw ? 'This community is marked adult.' : '' };
-    }
-    case 'mastodon': {
-      const acct = await net.json(`https://${a}/api/v1/accounts/lookup?acct=${encodeURIComponent(b)}`);
-      return { ...s, ref: `${a}|${b}|${acct.id}`, name: acct.display_name || acct.username, handle: '@' + acct.acct + (acct.acct.includes('@') ? '' : '@' + a), url: acct.url };
-    }
-    case 'mastodon-tag': {
-      await net.json(`https://${a}/api/v1/timelines/tag/${encodeURIComponent(b)}?limit=1`);
-      return { ...s, name: '#' + b, handle: `#${b} on ${a}`, url: `https://${a}/tags/${b}` };
-    }
-    case 'tumblr': {
-      const xml = await net.text(`https://${a}.tumblr.com/rss`);
-      return { ...s, name: plain(tag(xml, 'title')) || a, handle: `${a}.tumblr.com`, url: `https://${a}.tumblr.com/` };
-    }
-    case 'rss': {
-      let url = s.ref, xml = await net.text(url);
-      if (!/<(rss|feed|rdf:RDF)\b/i.test(xml.slice(0, 2000))) {
-        // A web page: look for its feed.
-        const found = (xml.match(/<link\b[^>]*type=["']application\/(rss|atom)\+xml["'][^>]*>/i) || [])[0];
-        const href = found && (found.match(/\shref=["']([^"']+)["']/i) || [])[1];
-        if (!href) throw userError('That page has no feed Zom’s Feed can read.');
-        url = new URL(entity(href), url).href; xml = await net.text(url);
-      }
-      const t = plain(tag(xml, 'title')) || new URL(url).hostname;
-      return { ...s, ref: url, name: t.slice(0, 80), handle: new URL(url).hostname, url: entity(tag(xml.split(/<item|<entry/i)[0], 'link')).trim() || url };
-    }
-    case 'folder': {
-      const dir = path.resolve(s.ref);
-      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw userError('Can’t find that folder.');
-      return { ...s, ref: dir, name: path.basename(dir), handle: dir, url: '' };
-    }
+  let first;
+  for (const g of typeof input === 'string' ? guesses(input) : [input]) {
+    try { const p = await kind(g.type).profile(g.ref); return { type: g.type, ref: g.ref, warn: '', ...p, name: noCodes(p.name).slice(0, 80) || p.handle || 'Untitled' }; }
+    catch (e) { first ||= e; if (!e.user || e.net && !/find that site/.test(e.message)) break; }
   }
-  throw userError('Zom’s Feed doesn’t know that kind of source.');
+  throw first;
 }
 
-// New posts with pictures or videos, newer than `since` (ms), oldest first.
-export async function posts(src, since = 0, opt = {}) {
-  const [a, b, c] = src.ref.split('|'), sort = opt.sort || 'hot';
-  let list;
-  switch (src.type) {
-    case 'bluesky': list = (await net.json(`${BSKY}app.bsky.feed.getAuthorFeed?actor=${encodeURIComponent(src.ref)}&filter=posts_with_media&limit=40`)).feed.filter(f => !f.reason).map(f => bskyPost(f.post)); break;
-    case 'bluesky-feed': list = (await net.json(`${BSKY}app.bsky.feed.getFeed?feed=${encodeURIComponent(src.ref)}&limit=50`)).feed.map(f => bskyPost(f.post)); break;
-    case 'lemmy': list = (await net.json(`https://${a}/api/v3/post/list?community_name=${encodeURIComponent(b)}&sort=${{ hot: 'Hot', top: 'TopDay', new: 'New' }[sort] || 'Hot'}&limit=40`)).posts.map(v => lemmyPost(v, a)).filter(p => !p.pinned); break;
-    case 'mastodon': list = (await net.json(`https://${a}/api/v1/accounts/${encodeURIComponent(c)}/statuses?only_media=true&exclude_replies=true&exclude_reblogs=true&limit=40`)).map(mastoPost); break;
-    case 'mastodon-tag': list = (await net.json(`https://${a}/api/v1/timelines/tag/${encodeURIComponent(b)}?only_media=true&limit=40`)).map(mastoPost).filter(p => !p.boost); break;
-    case 'tumblr': list = parseFeed(await net.text(`https://${a}.tumblr.com/rss`), `https://${a}.tumblr.com/`); break;
-    case 'rss': list = parseFeed(await net.text(src.ref), src.ref); break;
-    case 'folder': return folderPosts(src.ref, 0); // copied files keep old dates, so anything not seen yet counts
-    default: throw userError('Zom’s Feed doesn’t know that kind of source.');
-  }
-  // Hot and top lists aren't in time order, so for those everything not seen before counts as new.
-  const ranked = src.type === 'lemmy' && sort !== 'new';
-  for (const p of list) p.media = p.media.filter(m => okMedia(m.url));
-  return list.filter(p => p.media.length && !p.reply && (ranked || p.at > since)).sort((x, y) => x.at - y.at);
+// Recent posts with pictures or videos. Ranked lists (by popularity or by how well they match) keep
+// their order, others come oldest first.
+export async function posts(src, opt = {}) {
+  const t = kind(src.type), list = (await t.posts(src.ref, { sort: src.sort, ...opt })).filter(p => p && !p.skip);
+  const ok = src.type === 'folder' ? u => u.startsWith('file:') : u => okUrl(u) || /^(bluesky-video:did:|peertube:)/i.test(u);
+  for (const p of list) p.media = p.media.filter(m => ok(m.url));
+  const good = list.filter(p => p.media.length);
+  return traits(src).ranked ? good : good.sort((a, b) => a.at - b.at);
 }
 
+// Gets one picture or video. See net.mjs for what the answers mean.
 export async function download(url, opt = {}) {
   // Files on this computer are only ever read for a folder you added yourself. A website can't
   // point Zom's Feed at your files, because everything it sends must be an https address.
   if (url.startsWith('file:')) {
-    if (!opt.local) return null;
-    const p = url.slice(5);
-    try { const buf = fs.readFileSync(p); const t = net.sniff(buf); return t ? { buf, ...t } : null; } catch { return null; }
+    if (!opt.local) return { skip: true };
+    try { const buf = fs.readFileSync(url.slice(5)), t = net.sniff(buf); return t ? { buf, ...t } : { skip: true }; } catch { return null; }
   }
-  return net.media(url, opt);
+  try {
+    if (url.startsWith('bluesky-video:')) url = await videoAddress(url.slice(14));
+    else if (url.startsWith('peertube:')) url = await peertubeAddress(url.slice(9), opt.video || 40e6);
+  } catch (e) { return e.net || e.status >= 500 || e.status === 429 ? null : { skip: true }; }
+  const got = await net.media(url, opt);
+  return (!got || got.skip) && opt.backup && opt.backup !== url && okUrl(opt.backup) ? await net.media(opt.backup, opt) || got : got;
 }
 
-// Places worth trying, all checked to work without signing in.
+// A picture or video from a link, to send to someone yourself. Web pages work when they name a picture of their own.
+export async function fromLink(input, { video = 40e6 } = {}) {
+  const url = secure(String(input || '').trim());
+  for (const [rx, why] of SHUT) if (rx.test(url)) throw userError(why.split(', so ')[0] + '. Save the picture yourself and send the file instead.');
+  if (!okUrl(url)) throw userError('Paste the full address of a picture, a video or a web page.');
+  const r = await net.get(url, { max: Math.max(video, 12e6), deadline: Date.now() + 120e3 }); if (!r) throw userError('That file is too big.');
+  const t = net.sniff(r.buf); if (t) return { buf: r.buf, ...t, link: '' };
+  const html = r.buf.subarray(0, 2e6).toString('utf8'), meta = {};
+  for (const m of html.match(/<meta\b[^>]*>/gi) || []) { const k = (m.match(/(?:property|name)=["']([^"']+)["']/i) || [])[1], v = (m.match(/content=(?:"([^"]*)"|'([^']*)')/i) || []).slice(1).find(Boolean); if (k && v) meta[k.toLowerCase()] ||= entity(v); }
+  for (const u of [meta['og:video:secure_url'], meta['og:video:url'], meta['og:video'], meta['og:image:secure_url'], meta['og:image'], meta['twitter:image']].filter(Boolean)) {
+    let full; try { full = secure(new URL(u, r.url).href); } catch { continue; }
+    const g = await net.media(full, { video }); if (g?.buf) return { ...g, link: r.url, text: (meta['og:title'] || '').slice(0, 200) };
+  }
+  throw userError('There’s no picture or video at that address that Zom’s Feed can use.');
+}
+
+// Looks for sources about a word, everywhere that can be searched. One slow or broken site doesn't stop the others.
+// People who draw adult things often say so in words, not labels.
+const RACY = /18\s?\+|\b(nsfw|porn\w*|lewds?|adults? only|xxx|hentai|erotic\w*|kink\w*|fetish\w*|nudes?|nudity|lust\w*|horny|smut|r34|rule ?34|onlyfans|masturb\w*|yiff\w*|ecchi|bdsm)\b/i;
+export async function find(q) {
+  q = String(q || '').trim().replace(/^#/, '').slice(0, 60);
+  if (q.length < 2) throw userError('Type at least two letters.');
+  // Most communities are named for the subject, so “programmer memes” also looks for “programmer”.
+  const bare = q.replace(/\b(funny|cute|memes?|jokes?|pics?|pictures?|photos?|videos?|gifs?)\b/gi, ' ').replace(/\s+/g, ' ').trim(), ways = bare.length > 2 && bare !== q ? [q, bare] : [q];
+  const lists = await Promise.all(all.filter(t => t.find).flatMap(t => ways.map(w => Promise.race([t.find(w), new Promise(r => setTimeout(r, 12000, []))]).catch(() => []))));
+  const met = new Set(), found = lists.flatMap(l => l.slice(0, 8)).filter(f => !met.has(f.input) && met.add(f.input)).map(f => ({ ...f, name: noCodes(f.name).slice(0, 80) || f.input, note: noCodes(f.note).slice(0, 140), adult: !!f.adult || RACY.test(f.name + ' ' + f.note) }));
+  // Names with the word in them go first, and services take turns so one doesn't fill the list.
+  const nth = new Map(), low = (ways[1] || q).toLowerCase();
+  const order = found.map(f => { const miss = (f.name + f.input).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').includes(low.replace(/[^\p{L}\p{N}]/gu, '')) ? 0 : 1, k = f.where + miss, n = nth.get(k) || 0; nth.set(k, n + 1); return { f, rank: miss * 100 + n }; });
+  found.splice(0, found.length, ...order.sort((a, b) => a.rank - b.rank).map(o => o.f));
+  const word = low, made = [['coub', 'Coub clips', 'Short looping clips'], ['wild', 'Wild animals', 'If it’s an animal or a plant'], ['pictures', 'Openverse', 'Free to use pictures'], ['commons', 'Wikimedia Commons', 'Wikipedia’s picture library'], ['art', 'Museum art', 'Paintings and old things'], ['flickr', 'Flickr', 'Photos people tagged with it'], ['peertube', 'PeerTube', 'Short videos'], ['space', 'NASA', 'If it’s something in space']];
+  return { found, more: made.map(([k, where, note]) => ({ input: `${k}: ${word}`, name: `${where}: ${word}`, where, note, open: true })) };
+}
+
+// Places worth trying. All of them work without signing in. `kid` marks the ones that suit children best,
+// and even then a Curated feed still waits for your OK.
+const add = (topic, where, list) => list.map(([input, name, note, kid = false]) => ({ topic, where, input, name, note, kid }));
+export const TOPICS = { memes: 'Memes', cats: 'Cats', dogs: 'Dogs', animals: 'Animals', comics: 'Comics', wholesome: 'Wholesome', clips: 'Clips', tech: 'Tech jokes', space: 'Space and photos', art: 'Art' };
 export const SUGGESTED = [
-  { input: 'c/memes@lemmy.world', name: 'Memes', where: 'Lemmy', note: 'General memes. No politics allowed there.', kid: false },
-  { input: 'c/memes@lemmy.ml', name: 'Memes', where: 'Lemmy', note: 'Another big general one.', kid: false },
-  { input: 'c/programmer_humor@programming.dev', name: 'Programmer humor', where: 'Lemmy', note: 'Jokes about code.', kid: true },
-  { input: '#catsofmastodon@mastodon.social', name: 'Cats of Mastodon', where: 'Mastodon', note: 'Cat pictures, all day.', kid: true },
-  { input: '#dogsofmastodon@mastodon.social', name: 'Dogs of Mastodon', where: 'Mastodon', note: 'Dog pictures, all day.', kid: true },
-  { input: '#memes@mastodon.social', name: '#memes', where: 'Mastodon', note: 'Anything tagged memes.', kid: false },
-  { input: 'memes.tumblr.com', name: 'Memes & Feels', where: 'Tumblr', note: 'Humor and internet culture.', kid: false },
+  ...add('memes', 'Lemmy', [['c/memes@lemmy.world', 'Memes', 'The biggest one. No politics allowed there.'], ['c/memes@lemmy.ml', 'Memes (lemmy.ml)', 'Another big general one.'], ['c/lemmyshitpost@lemmy.world', 'Shitpost', 'Sillier and ruder.']]),
+  ...add('memes', 'Tumblr', [['memes.tumblr.com', 'Memes & Feels', 'Humor and internet culture.']]),
+  ...add('memes', 'Fediverse', [['#memes', '#memes', 'Anything tagged memes on Mastodon.'], ['popular@mastodon.social', 'Popular on Mastodon', 'The most shared pictures today, any subject.']]),
+  ...add('cats', 'Fediverse', [['#catsofmastodon', 'Cats of Mastodon', 'Cat pictures, all day.', true]]),
+  ...add('cats', 'cataas.com', [['random: funny cats', 'Funny cats', 'Funny cat pictures and GIFs.', true]]),
+  ...add('cats', 'http.cat', [['random: http cats', 'HTTP cats', 'Every web error, acted out by a cat.', true]]),
+  ...add('cats', 'Lemmy', [['c/cat@lemmy.world', 'Cat', 'A big cat community.', true]]),
+  ...add('dogs', 'Fediverse', [['#dogsofmastodon', 'Dogs of Mastodon', 'Dog pictures, all day.', true]]),
+  ...add('dogs', 'dog.ceo', [['random: dogs', 'Random dogs', 'Every kind of dog.', true]]),
+  ...add('animals', 'iNaturalist', [['wild: capybara', 'Capybaras', 'Met in the wild.', true], ['wild: red panda', 'Red pandas', 'Met in the wild.', true]]),
+  ...add('animals', 'capy.lol', [['random: capybaras', 'Random capybaras', 'Nothing bothers them.', true]]),
+  ...add('animals', 'bunnies.io', [['random: bunnies', 'Bunny loops', 'Short silent clips of bunnies.', true]]),
+  ...add('animals', 'random-d.uk', [['random: ducks', 'Random ducks', 'Quack.', true]]),
+  ...add('animals', 'randomfox.ca', [['random: foxes', 'Random foxes', 'So many foxes.', true]]),
+  ...add('comics', 'Website', [['https://xkcd.com/atom.xml', 'xkcd', 'Science, math and stick figures.'], ['https://www.smbc-comics.com/comic/rss', 'SMBC', 'Smart and a bit rude.'], ['https://poorlydrawnlines.com/feed/', 'Poorly Drawn Lines', 'Cute and strange.'], ['https://warandpeas.com/feed/', 'War and Peas', 'Dark and funny.']]),
+  ...add('comics', 'xkcd', [['random: xkcd', 'xkcd archive', 'A few old ones each time.']]),
+  ...add('wholesome', 'icanhazdadjoke.com', [['dad jokes', 'Dad jokes', 'You’ve been warned.', true]]),
+  ...add('wholesome', 'Lemmy', [['c/wholesomememes@lemmy.world', 'Wholesome memes', 'Memes that are nice to people.', true], ['c/aww@lemmy.ml', 'Aww', 'Cute things.', true]]),
+  ...add('clips', 'Coub', [['coub: cats', 'Cat clips', 'Short looping clips with sound.'], ['coub: funny', 'Funny clips', 'Short looping clips with sound.']]),
+  ...add('tech', 'Lemmy', [['c/programmer_humor@programming.dev', 'Programmer humor', 'Jokes about code.', true]]),
+  ...add('tech', 'Website', [['https://turnoff.us/feed.xml', 'turnoff.us', 'Comics about Linux and code.', true]]),
+  ...add('space', 'NASA', [['space: nebula', 'Nebulas', 'Space pictures from NASA.', true]]),
+  ...add('space', 'Wikimedia', [['https://commons.wikimedia.org/w/api.php?action=featuredfeed&feed=potd&feedformat=rss&language=en', 'Picture of the day', 'One great photo every day.', true]]),
+  ...add('art', 'Museums', [['art: cats', 'Cats in art', 'Old paintings and statues of cats.', true]]),
+  ...add('art', 'DeviantArt', [['https://www.deviantart.com/tag/fanart', 'Fan art', 'New fan art.']]),
+  ...add('art', 'ArtStation', [['https://www.artstation.com/artwork.rss', 'ArtStation', 'What professional artists made today.']]),
 ];

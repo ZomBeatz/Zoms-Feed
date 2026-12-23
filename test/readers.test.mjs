@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import * as net from '../server/net.mjs';
 import * as S from '../server/sources.mjs';
+import { parseFeed } from '../server/services/feeds.mjs';
 import { verdict, canCheck } from '../server/ai.mjs';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
@@ -39,11 +40,11 @@ test('Bluesky: pictures, GIFs from the GIF picker, adult labels, replies and rep
   });
   const src = await S.profile('pals.bsky.social');
   assert.equal(src.ref, 'did:plc:abc');
-  const list = await S.posts(src, 0);
+  const list = await S.posts(src);
   assert.equal(list.length, 3, 'the reply and the repost are left out');
   assert.equal(list[0].media[0].w, 800);
   assert.equal(list[0].score, 4);
-  assert.deepEqual(list[1].media[0], { url: 'https://media.tenor.com/abc/dance.gif?hh=280&ww=498', kind: 'image', w: 498, h: 280, alt: 'ALT: a dancing dog' });
+  assert.deepEqual(list[1].media[0], { url: 'https://media.tenor.com/abc/dance.gif?hh=280&ww=498', kind: 'image', w: 498, h: 280, alt: 'a dancing dog' });
   assert.equal(list[2].nsfw, true);
 });
 
@@ -63,7 +64,7 @@ test('Lemmy: images, videos and gifv links, pinned posts and link posts', async 
   });
   const src = await S.profile('c/memes@lemmy.world');
   assert.equal(src.name, 'Memes');
-  const list = await S.posts(src, Date.now(), { sort: 'top' });
+  const list = await S.posts(src, { sort: 'top' });
   assert.deepEqual(list.map(p => p.text), ['Top text', 'Moving', 'spicy'], 'hot and top lists count everything not seen before');
   assert.equal(list[0].author, 'Frog Fan');
   assert.equal(list[1].media[0].url, 'https://i.imgur.com/xyz.mp4');
@@ -80,14 +81,14 @@ test('Mastodon: an account and a hashtag, with GIFs, sensitive posts and boosts'
   });
   const acct = await S.profile('@Ann@mastodon.social');
   assert.equal(acct.ref, 'mastodon.social|Ann|42');
-  const list = await S.posts(acct, 0);
+  const list = await S.posts(acct);
   assert.equal(list.length, 3);
-  assert.deepEqual(list[0].media[0], { url: 'https://files.mastodon.social/1.mp4', kind: 'video', w: 0, h: 0, alt: '', loop: true });
+  assert.deepEqual(list[0].media[0], { url: 'https://files.mastodon.social/1.mp4', kind: 'video', w: 0, h: 0, alt: '', loop: true, backup: '' });
   assert.equal(list[1].nsfw, true);
   assert.deepEqual(list[1].labels, ['spiders']);
   assert.equal(list[2].text, 'post 3');
   const tag = await S.profile('#catsofmastodon@mastodon.social');
-  assert.equal((await S.posts(tag, 0)).length, 1, 'boosts are left out of hashtags');
+  assert.equal((await S.posts(tag)).length, 1, 'boosts are left out of hashtags');
 });
 
 test('a website page leads to its feed', async () => {
@@ -98,24 +99,24 @@ test('a website page leads to its feed', async () => {
   const src = await S.profile('https://comics.example/');
   assert.equal(src.ref, 'https://comics.example/feed.xml');
   assert.equal(src.name, 'Comics');
-  const [p] = await S.posts(src, 0);
+  const [p] = await S.posts(src);
   assert.equal(p.media[0].url, 'https://comics.example/1.png');
 });
 
 test('blocked sites explain the bridge, and a bridge you added is allowed on your network', async () => {
   net.trust([]);
   assert.throws(() => S.parse('https://www.instagram.com/someone/'), /bridge like RSSHub/);
-  assert.throws(() => S.parse('http://192.168.1.20:1200/instagram/user/someone'), /https/);
+  assert.throws(() => S.parse('http://192.168.1.20:1200/instagram/user/someone'), /own network/);
   await assert.rejects(net.get('http://192.168.1.20:1200/x'), /https/);
   await assert.rejects(net.get('https://192.168.1.20/x'), /private network/);
   net.trust(['http://192.168.1.20:1200', 'not a url']);
-  assert.deepEqual(S.parse('http://192.168.1.20:1200/instagram/user/someone'), { type: 'rss', ref: 'http://192.168.1.20:1200/instagram/user/someone', bridge: true });
-  assert.throws(() => S.parse('http://192.168.1.20:1201/other'), /https/, 'only the exact address you added');
+  assert.deepEqual(S.parse('http://192.168.1.20:1200/instagram/user/someone'), { type: 'rss', ref: 'http://192.168.1.20:1200/instagram/user/someone' });
+  assert.throws(() => S.parse('http://192.168.1.20:1201/other'), /own network/, 'only the exact address you added');
   assert.equal(net.isTrusted('http://192.168.1.20:1200/a'), true);
   assert.equal(net.isTrusted('http://192.168.1.21:1200/a'), false);
-  // Pictures from the bridge itself are kept, plain http pictures from anywhere else are not.
+  // Pictures from the bridge itself may be plain http. From anywhere else they're only ever read over https.
   const xml = '<rss><channel><item><guid>1</guid><description>&lt;img src="http://192.168.1.20:1200/img/1.jpg"&gt;&lt;img src="http://evil.example/2.jpg"&gt;</description></item></channel></rss>';
-  assert.deepEqual(S.parseFeed(xml, 'http://192.168.1.20:1200/feed')[0].media.map(m => m.url), ['http://192.168.1.20:1200/img/1.jpg']);
+  assert.deepEqual(parseFeed(xml, 'http://192.168.1.20:1200/feed')[0].media.map(m => m.url), ['http://192.168.1.20:1200/img/1.jpg', 'https://evil.example/2.jpg']);
   net.trust([]);
   await assert.rejects(net.post('http://192.168.1.20:11434/api/generate', {}), /servers you added/);
 });
@@ -134,7 +135,7 @@ test('a real bridge on this computer: profile, posts and pictures over plain htt
     net.trust([base]);
     const src = await S.profile(base + '/feed');
     assert.equal(src.name, 'someone on Instagram');
-    const [p] = await S.posts(src, 0);
+    const [p] = await S.posts(src);
     assert.equal(p.link, 'https://www.instagram.com/p/1/');
     const got = await S.download(p.media[0].url);
     assert.equal(got.ext, 'jpg');

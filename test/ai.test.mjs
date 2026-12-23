@@ -37,7 +37,7 @@ function setup(posts) {
   const source = {
     sniff: net.sniff, trust: net.trust,
     async profile(h) { return { type: 'bluesky', ref: 'did:plc:' + h, handle: h, name: h, url: '' }; },
-    async posts(src, since) { return posts.filter(p => p.at > since); },
+    async posts() { return [...posts]; },
     async download(url) { const n = +url.split('/').pop(); return url.includes('gif') ? { buf: Buffer.concat([gif, Buffer.from([n])]), ext: 'gif', kind: 'image' } : { buf: Buffer.concat([png, Buffer.from([n])]), ext: 'png', kind: 'image' }; },
   };
   return { feed: Feed(store, source), D: store.data };

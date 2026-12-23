@@ -2,5 +2,7 @@
 data
 node_modules
 test
+docs
+*.md
 *.tmp
 .env

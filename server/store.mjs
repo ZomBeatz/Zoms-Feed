@@ -5,25 +5,22 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const blank = () => ({
-  version: 1,
-  seq: 0,
-  settings: { ads: true, words: '', hours: 6, cap: 2000, adsSkipped: 0 },
-  people: [],
-  creators: [],
-  posts: [],
-  asks: [],
-  seen: [],          // picture ids already in the feed, so reposts of the same picture are skipped
-  lastPull: 0,
+  version: 2, seq: 0, settings: {}, people: [], creators: [], posts: [], asks: [],
+  seenKeys: [], seenFiles: [], prints: [],   // what's already been in the feed, so repeats can be skipped
+  lastPull: 0, pin: null,
   managerKey: crypto.randomBytes(18).toString('base64url'),
 });
 
 export function openStore(dir) {
-  fs.mkdirSync(path.join(dir, 'images'), { recursive: true });
+  // Only you can read the data folder: it holds everyone's feed links.
+  fs.mkdirSync(path.join(dir, 'images'), { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(path.join(dir, 'images'), 0o700); } catch {} // folders from older versions were readable by everyone on this computer
   const file = path.join(dir, 'zoms-feed.json');
   let data;
   try { data = { ...blank(), ...JSON.parse(fs.readFileSync(file, 'utf8')) }; }
   catch (e) {
     if (e.code !== 'ENOENT') {
+      if (!(e instanceof SyntaxError)) throw e; // no permission, for example: leave the file alone and say so
       // Keep the unreadable file for a person to look at, and start fresh beside it.
       const bad = file + '.unreadable-' + Date.now();
       fs.renameSync(file, bad);
@@ -32,22 +29,31 @@ export function openStore(dir) {
     data = blank();
   }
   let timer = null;
+  const images = path.join(dir, 'images');
   const store = {
-    dir, data,
-    images: path.join(dir, 'images'),
+    dir, data, images,
     id: () => String(++data.seq),
     token: () => crypto.randomBytes(18).toString('base64url'),
     saveNow() {
       clearTimeout(timer); timer = null;
       const tmp = file + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(data));
+      fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
       fs.renameSync(tmp, file);
     },
-    save() { if (!timer) timer = setTimeout(() => store.saveNow(), 150); },
-    writeImage(name, buf) { fs.writeFileSync(path.join(store.images, name), buf); return buf.length; },
-    removeImage(name) { fs.rmSync(path.join(store.images, path.basename(name)), { force: true }); },
-    readImage(name) { return fs.readFileSync(path.join(store.images, path.basename(name))); },
-    imagePath(name) { return path.join(store.images, path.basename(name)); },
+    save() {
+      timer ||= setTimeout(() => {
+        try { store.saveNow(); } catch (e) { console.error(`Couldn't save (${e.code === 'ENOSPC' ? 'this computer is out of space' : e.message}). Trying again in a minute.`); timer = setTimeout(() => { timer = null; store.save(); }, 60e3); timer.unref(); }
+      }, 150);
+    },
+    writeImage(name, buf) { const p = path.join(images, name); if (!fs.existsSync(p)) { fs.writeFileSync(p + '.part', buf); fs.renameSync(p + '.part', p); } return buf.length; },
+    removeImage(name) { fs.rmSync(path.join(images, path.basename(name)), { force: true }); },
+    readImage(name) { return fs.readFileSync(path.join(images, path.basename(name))); },
+    imagePath(name) { return path.join(images, path.basename(name)); },
+    // Clears pictures nothing uses anymore, left over from a crash.
+    sweep() {
+      const used = new Set(data.posts.flatMap(x => x.imgs.map(i => i.file)));
+      for (const f of fs.readdirSync(images, { withFileTypes: true })) if (f.isFile() && !used.has(f.name)) fs.rmSync(path.join(images, f.name), { force: true });
+    },
   };
   store.saveNow();
   return store;

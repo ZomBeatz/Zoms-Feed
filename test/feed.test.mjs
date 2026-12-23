@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openStore } from '../server/store.mjs';
-import { Feed, dayOf, quietNow } from '../server/feed.mjs';
+import { Feed, dayOf, quietNow, takeTurns, tidyText } from '../server/feed.mjs';
 import { sniff } from '../server/net.mjs';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
-function setup(posts = []) {
+function setup(posts = [], more = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zf-test-'));
   const store = openStore(dir);
   let clock = Date.parse('2026-12-15T12:00:00');
@@ -16,11 +16,12 @@ function setup(posts = []) {
   const source = {
     sniff,
     async profile(h) { return { type: 'bluesky', ref: 'did:plc:' + h.split('.')[0], handle: h, name: h.split('.')[0], url: '' }; },
-    async posts(src, since) { return posts.filter(p => p.at > since); },
+    async posts() { return posts; },
     async download() { return { buf: Buffer.concat([png, Buffer.from([n++])]), ext: 'png', kind: 'image' }; },
+    ...more,
   };
   const feed = Feed(store, source, { now: () => clock });
-  return { store, feed, D: store.data, tick: h => { clock += h * 36e5; }, dir };
+  return { store, feed, D: store.data, tick: h => { clock += h * 36e5; }, now: () => clock, dir };
 }
 const post = (n, extra = {}) => ({ key: 'k' + n, at: Date.parse('2026-12-15T10:00:00') + n, text: 'post ' + n, media: [{ url: 'https://cdn.example/x' + n, kind: 'image', w: 1, h: 1, alt: '' }], ad: false, nsfw: false, labels: [], link: '', score: n, author: '', ...extra });
 const follow = feed => feed.act('creator_add', { input: 'pals.bsky.social' });
@@ -42,7 +43,7 @@ test('ads and blocked words are dropped, held words wait even on auto-approve', 
   await feed.act('person_add', { name: 'Maya', mode: 'curated' });
   await feed.act('settings', { words: 'dryer', block: 'election' });
   await follow(feed);
-  const c = D.creators[0]; c.trust = 'auto'; c.newest = 0; c.pulled = 0; D.posts = []; D.seenKeys = []; D.seenFiles = [];
+  const c = D.creators[0]; c.trust = 'auto'; c.pulled = 0; D.posts = []; D.seenKeys = []; D.seenFiles = [];
   await feed.pull();
   assert.equal(D.settings.adsSkipped, 2);
   assert.equal(D.settings.blockedCount, 2);
@@ -110,6 +111,7 @@ test('quiet hours close the feed', () => {
   assert.equal(quietNow('21:00-07:00', Date.parse('2026-12-15T06:59:00')), '07:00');
   assert.equal(quietNow('21:00-07:00', Date.parse('2026-12-15T12:00:00')), null);
   assert.equal(quietNow('', Date.now()), null);
+  assert.equal(quietNow('99:99-07:00', Date.now()), null, 'times that don’t exist are ignored');
 });
 
 test('people can hide a meme or a whole source, and undo it', async () => {
@@ -145,7 +147,7 @@ test('old unsaved posts are cleared, saved ones stay', async () => {
   tick(24 * 10);
   feed.tidy();
   assert.equal(D.posts.length, 1);
-  assert.equal(D.posts[0].saved[you.id], true);
+  assert.ok(D.posts[0].saved[you.id]);
 });
 
 test('feed links are private to one person and can be replaced', async () => {
@@ -171,7 +173,7 @@ test('data from version 0.1 is brought up to date', () => {
   const store = openStore(dir), feed = Feed(store, {});
   assert.equal(store.data.creators[0].type, 'bluesky');
   assert.equal(store.data.creators[0].ref, 'did:plc:x');
-  assert.equal(store.data.people[0].prefs.order, 'story');
+  assert.equal(store.data.people[0].prefs.order, 'mix');
   assert.equal(store.data.posts[0].imgs[0].kind, 'image');
   assert.ok(feed.state());
 });
@@ -187,7 +189,7 @@ test('the store survives a restart', async () => {
 test('a post whose picture failed to download is tried again next time', async () => {
   const { store, D } = setup();
   let fail = true;
-  const feed = Feed(store, { sniff, profile: async h => ({ type: 'rss', ref: h, name: h }), posts: async (src, since) => [post(1), post(2)].filter(p => p.at > since), download: async u => (fail && u.endsWith('x1')) ? null : { buf: Buffer.concat([png, Buffer.from(u)]), ext: 'png', kind: 'image' } }, { now: () => Date.parse('2026-12-15T12:00:00') }); // a fixed day, so the post-age limit doesn't change the result
+  const feed = Feed(store, { sniff, profile: async h => ({ type: 'rss', ref: h, name: h }), posts: async () => [post(1), post(2)], download: async u => (fail && u.endsWith('x1')) ? null : { buf: Buffer.concat([png, Buffer.from(u)]), ext: 'png', kind: 'image' } }, { now: () => Date.parse('2026-12-15T12:00:00') }); // a fixed day, so the post-age limit doesn't change the result
   await feed.act('person_add', { name: 'You', mode: 'open' });
   await feed.act('creator_add', { input: 'one' });
   assert.deepEqual(D.posts.map(p => p.text), ['post 2']);
@@ -229,4 +231,231 @@ test('sources report how their posts are landing', async () => {
   await a.feed.viewer(token, 'hide', { id: a.D.posts[1].id });
   const c = a.feed.state().creators[0];
   assert.deepEqual([c.shared, c.hearts, c.hides], [2, 1, 1]);
+});
+
+test('one site being down doesn’t stop the others, and it’s left alone for longer each time', async () => {
+  const down = Object.assign(new Error('Couldn’t reach that site. It may be down.'), { user: true, net: true });
+  const calls = []; let offline = false;
+  const { feed, D, tick } = setup([], { posts: async c => { calls.push(c.name); if (c.name === 'bad' || offline) throw down; return [post(calls.length, { key: 'n' + calls.length })]; } });
+  await feed.act('person_add', { name: 'You', mode: 'open' });
+  await feed.act('creator_add', { input: 'bad.example' }); await feed.act('creator_add', { input: 'good.example' });
+  const r = await feed.pull();
+  assert.equal(r.added, 1); assert.equal(r.problems, 1); assert.equal(r.error, undefined);
+  const bad = D.creators.find(c => c.name === 'bad');
+  assert.ok(bad.next > bad.pulled); calls.length = 0;
+  await feed.pull(undefined, { auto: true }); assert.deepEqual(calls, ['good'], 'the timer gives it a rest');
+  tick(24); calls.length = 0; await feed.pull(undefined, { auto: true }); assert.equal(calls.length, 2);
+  offline = true; assert.match((await feed.pull()).error, /Couldn’t reach any site/, 'only when every one of them fails');
+});
+
+test('undated posts come in, and one with a wrong date doesn’t block the rest', async () => {
+  const list = [post(1, { at: 0 }), post(2)], { feed, D } = setup(list);
+  await feed.act('person_add', { name: 'You', mode: 'open' }); await follow(feed);
+  assert.equal(D.posts.length, 2);
+  list.push(post(3, { at: 0 }), post(4)); await feed.pull();
+  assert.equal(D.posts.length, 4);
+});
+
+test('a ranked list keeps its best posts, not its newest', async () => {
+  const { feed, D } = setup([5, 4, 3, 2, 1].map(n => post(n, { key: 'r' + n, at: post(9).at - n })), { traits: () => ({ ranked: true }) });
+  await feed.act('person_add', { name: 'You', mode: 'open' }); await feed.act('settings', { perCheck: 2 }); await follow(feed);
+  assert.deepEqual(D.posts.map(p => p.text).sort(), ['post 4', 'post 5']);
+});
+
+test('files that will never work are given up on, flaky ones get three tries', async () => {
+  let tries = 0;
+  const { feed, D } = setup([post(1), post(2)], { download: async u => { if (u.endsWith('x1')) return { skip: true }; tries++; return null; } });
+  await feed.act('person_add', { name: 'You', mode: 'open' }); await follow(feed);
+  for (let i = 0; i < 5; i++) await feed.pull();
+  assert.equal(tries, 3); assert.equal(D.posts.length, 0); assert.ok(D.seenKeys.includes('k1') && D.seenKeys.includes('k2'));
+});
+
+test('one person’s mute or a busy check never makes a post come in twice', async () => {
+  let calls = 0; const { feed, D } = setup([post(1)], { posts: async () => { calls++; await new Promise(r => setTimeout(r, 20)); return [post(1)]; } });
+  await feed.act('person_add', { name: 'You', mode: 'open' });
+  await Promise.all([follow(feed), new Promise(r => setTimeout(r, 5)).then(() => feed.pull())]);
+  assert.equal(calls, 1); assert.equal(D.posts.length, 1);
+});
+
+test('someone added later gets what’s already here, under their own rules', async () => {
+  const { feed, D } = setup([post(1), post(2)]);
+  await feed.act('person_add', { name: 'You', mode: 'open' }); await follow(feed);
+  await feed.act('person_add', { name: 'Sam', mode: 'open' }); await feed.act('person_add', { name: 'Maya', mode: 'curated' });
+  const [, sam, maya] = D.people;
+  assert.equal(feed.feed(sam.token).items.length, 2); assert.equal(feed.feed(maya.token).items.length, 0);
+  assert.equal(D.posts.filter(x => x.wait.includes(maya.id)).length, 2);
+});
+
+test('a source added before any person waits for one', async () => {
+  const { feed, D } = setup([post(1)]);
+  assert.equal((await follow(feed)).nobody, true); assert.equal(D.posts.length, 0);
+  await feed.act('person_add', { name: 'You', mode: 'open' }); await new Promise(r => setTimeout(r, 30));
+  assert.equal(D.posts.length, 1);
+});
+
+test('posts nobody reviews are forgotten in time, approved ones wait their turn', async () => {
+  const { feed, D, tick } = setup([1, 2, 3, 4].map(n => post(n)));
+  await feed.act('person_add', { name: 'Maya', mode: 'curated' }); const maya = D.people[0];
+  await feed.act('person_set', { id: maya.id, pack: 1, keep: 1 }); await follow(feed);
+  await feed.act('review_many', { ids: D.posts.slice(0, 3).map(p => p.id), ok: true, people: [maya.id] });
+  tick(24 * 15); feed.tidy();
+  assert.equal(D.posts.length, 3, 'the unreviewed one is gone, the approved ones are still coming');
+});
+
+test('switching to curated keeps what was seen and holds the rest for review', async () => {
+  const { feed, D } = setup([post(1), post(2)]);
+  await feed.act('person_add', { name: 'Sam', mode: 'open' }); await follow(feed);
+  const sam = D.people[0]; feed.viewer(sam.token, 'seen', { ids: [D.posts[0].id] });
+  await feed.act('person_set', { id: sam.id, mode: 'curated' });
+  assert.deepEqual(D.posts.map(x => x.wait.length), [0, 1]);
+  const items = feed.feed(sam.token).items; assert.equal(items.length, 1); assert.equal(items[0].seen, true);
+});
+
+test('memes can be sent to someone else, and curated feeds still need an OK', async () => {
+  const { feed, D } = setup([post(1)]);
+  for (const [name, mode] of [['Ann', 'open'], ['Ben', 'open'], ['Kid', 'curated']]) await feed.act('person_add', { name, mode });
+  const [ann, ben, kid] = D.people; D.creators.length = 0;
+  await feed.act('creator_add', { input: 'pals.bsky.social', people: [ann.id] }); const id = D.posts[0].id;
+  assert.deepEqual(feed.viewer(ann.token, 'send', { id, to: ben.id }), { name: 'Ben', waiting: false });
+  assert.equal(feed.feed(ben.token).items[0].from, 'Ann');
+  assert.equal(feed.viewer(ann.token, 'send', { id, to: kid.id }).waiting, true);
+  assert.equal(feed.feed(kid.token).items.length, 0); assert.equal(feed.state().waiting, 1);
+  await feed.act('review', { id, ok: true, people: [kid.id] });
+  assert.equal(feed.feed(kid.token).items[0].from, 'Ann');
+  assert.throws(() => feed.viewer(ben.token, 'send', { id: 'nope', to: ann.id }));
+});
+
+test('review can be filtered on the server and decided all at once', async () => {
+  const { feed, D } = setup([...Array(70).keys()].map(n => post(n, { text: n % 2 ? 'odd one' : 'even one' })));
+  await feed.act('person_add', { name: 'Maya', mode: 'curated' }); await feed.act('settings', { perCheck: 50 }); await follow(feed); await feed.pull();
+  assert.equal(D.posts.length, 70);
+  const s = feed.state('', { q: 'ODD' }); assert.equal(s.waiting, 70); assert.equal(s.matching, 35);
+  const r = await feed.act('review_many', { all: { q: 'odd' }, ok: true }); assert.equal(r.count, 35);
+  assert.equal(feed.state().waiting, 35);
+  await feed.act('undo', { id: r.ids }); assert.equal(feed.state().waiting, 70);
+});
+
+test('previews never save anything, and leave adult posts out', async () => {
+  const { feed, D, store } = setup([post(1), post(2, { nsfw: true })]);
+  const r = await feed.act('preview', { input: 'pals.bsky.social' });
+  assert.equal(r.items.length, 1); assert.equal(r.hidden, 1); assert.equal(D.creators.length, 0);
+  assert.ok(feed.peek(r.items[0].src.split('/').pop())); assert.equal(fs.readdirSync(store.images).length, 0);
+});
+
+test('the first visit sets up a person and follows a few things', async () => {
+  const { feed, D } = setup([post(1)]);
+  const r = await feed.act('start', { name: 'Zed', preset: 'me', inputs: ['a.example', 'b.example'] });
+  assert.equal(r.added.length, 2); assert.equal(D.people[0].name, 'Zed'); assert.equal(D.creators.length, 2);
+  await assert.rejects(feed.act('start', { name: 'Again' }), /already set up/);
+});
+
+test('sources take turns, and hashtag walls are trimmed', () => {
+  assert.deepEqual(takeTurns(['a1', 'a2', 'a3', 'b1', 'c1'], x => x[0]), ['a1', 'b1', 'c1', 'a2', 'a3']);
+  assert.equal(tidyText('Look at him #cat #cats #catsofmastodon'), 'Look at him');
+  assert.equal(tidyText('My #cat is great'), 'My #cat is great');
+  assert.equal(tidyText('One #tag'), 'One #tag');
+  assert.equal(tidyText('Funny\ncross-posted from: https://a.b/post/1\nhttps://a.b/x\nsee https://a.b'), 'Funny\n\nsee https://a.b');
+});
+
+test('odd action names can’t reach built-in functions', async () => {
+  const { feed } = setup();
+  for (const name of ['constructor', 'toString', '__proto__', 'nope']) await assert.rejects(feed.act(name, {}), /Unknown action/);
+});
+
+test('only you can read what it saves, also in folders from older versions', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zf-mode-')); fs.mkdirSync(path.join(dir, 'images'), { mode: 0o755 });
+  openStore(dir);
+  assert.equal(fs.statSync(path.join(dir, 'images')).mode & 0o777, 0o700);
+});
+
+const three = async (preset = 'me') => {
+  const s = setup([]), { feed, D } = s;
+  await feed.act('person_add', { name: 'You', preset });
+  for (const n of ['cats', 'comics', 'frogs']) await feed.act('creator_add', { input: n + '.bsky.social' });
+  const [cats, comics, frogs] = D.creators.map(c => c.id), token = D.people[0].token;
+  return { ...s, cats, comics, frogs, token, you: D.people[0], make: b => feed.viewer(token, 'profile', b), list: () => feed.feed(token).profiles };
+};
+
+test('profiles: someone makes, changes, orders and removes their own', async () => {
+  const { feed, D, cats, comics, frogs, token, make, list } = await three();
+  assert.deepEqual(list(), []);
+  assert.deepEqual(feed.feed(token).follows.map(c => c.name), ['cats', 'comics', 'frogs']);
+  const a = make({ name: '  Cat   break ', src: [cats, 'nope', cats] }), b = make({ name: 'Comics', src: [comics], sent: true });
+  assert.deepEqual(list(), [{ id: a.id, name: 'Cat break', src: [cats], sent: false }, { id: b.id, name: 'Comics', src: [comics], sent: true }]);
+  make({ id: a.id, src: [cats, frogs] });
+  assert.deepEqual(list()[0], { id: a.id, name: 'Cat break', src: [cats, frogs], sent: false }, 'the name stays when only the sources change');
+  make({ id: b.id, to: 0 });
+  assert.deepEqual(list().map(q => q.name), ['Comics', 'Cat break']);
+  for (const [bad, why] of [[{ name: ' ', src: [cats] }, /name/], [{ name: 'comics', src: [cats] }, /already a profile/], [{ name: 'Empty', src: [] }, /at least one/], [{ id: '999', name: 'x', src: [cats] }, /removed/], [{ name: 'x', src: ['nope'] }, /at least one/]]) assert.throws(() => make(bad), why);
+  for (let i = list().length; i < 20; i++) make({ name: 'p' + i, src: [cats] });
+  assert.throws(() => make({ name: 'one more', src: [cats] }), /20 profiles/);
+  // Everything can be put away once there's a profile, and comes back when the last one goes.
+  make({ all: false }); assert.equal(feed.feed(token).prefs.all, false);
+  for (const q of list()) make({ id: q.id, del: true });
+  assert.equal(feed.feed(token).prefs.all, true);
+  assert.throws(() => make({ all: false }), /Make a profile first/);
+  assert.equal(D.people[0].profiles.length, 0);
+});
+
+test('profiles only ever hold sources that person gets, and follow what happens to them', async () => {
+  const { feed, D, cats, comics, frogs, token, you, make, list } = await three();
+  await feed.act('creator_set', { id: frogs, people: [] });
+  assert.throws(() => make({ name: 'Frogs', src: [frogs] }), /at least one/, 'a feed link can’t add sources');
+  const { id } = make({ name: 'Mix', src: [cats, comics] });
+  // A source they hid drops out, survives a change, and is back when it's shown again.
+  you.muted.push(comics);
+  assert.deepEqual(list()[0].src, [cats]);
+  make({ id, src: [cats], name: 'Mixed' });
+  await feed.act('person_set', { id: you.id, unmute: comics });
+  assert.deepEqual(list()[0].src, [cats, comics]);
+  // From the manager, picking a source they don't get yet gives it to them.
+  await feed.act('profile', { person: you.id, id, src: [cats, frogs] });
+  assert.deepEqual(D.creators.find(c => c.id === frogs).people, [you.id]);
+  assert.deepEqual(list()[0].src, [cats, frogs]);
+  assert.equal(feed.state().people[0].profiles[0].name, 'Mixed');
+  // A source can be put in profiles from its own settings, or as it's added.
+  await feed.act('creator_set', { id: comics, profiles: [id] });
+  await feed.act('creator_set', { id: cats, profiles: [] });
+  assert.deepEqual(list()[0].src, [frogs, comics]);
+  const c = await feed.act('creator_add', { input: 'dogs.bsky.social', people: [], profiles: [id] });
+  assert.ok(D.creators.find(x => x.id === c.id).people.includes(you.id));
+  await feed.act('creator_del', { id: frogs });
+  assert.deepEqual(list()[0].src, [comics, c.id]);
+  assert.equal(feed.feed(token).profiles.length, 1);
+});
+
+test('profiles can’t be used to get around review, and can be left to the manager', async () => {
+  const { feed, D, cats, token, make, list, you } = await three('kid');
+  you.prefs.quiet = '';
+  assert.throws(() => make({ name: 'Cats', src: [cats] }), /turned off/);
+  assert.deepEqual(feed.feed(token).follows, []);
+  await feed.act('profile', { person: you.id, name: 'Cats', src: [cats] });
+  assert.equal(list().length, 1, 'they can still swap to the ones you made');
+  D.posts.push({ ...structuredClone({ id: 'w1', key: 'w', creator: cats, who: 'cats', text: 'waiting', imgs: [{ file: 'a.png', kind: 'image' }], at: 1, got: Date.now(), labels: [], flag: '' }), ok: [], okAt: {}, wait: [you.id], shown: {}, saved: {}, hidden: {}, seen: {}, from: {} });
+  assert.equal(feed.feed(token).items.length, 0);
+});
+
+test('profiles come along in a backup, and setups from before profiles still open', async () => {
+  const { feed, D, cats, comics, make, you } = await three();
+  make({ name: 'Cats', src: [cats], sent: true }); make({ name: 'Comics', src: [comics] }); make({ all: false });
+  const saved = JSON.parse(JSON.stringify(feed.backup())), other = setup([]);
+  await other.feed.act('restore', { backup: saved });
+  assert.deepEqual(other.D.people[0].profiles, you.profiles);
+  assert.equal(other.D.people[0].prefs.all, false);
+  const next = await other.feed.act('person_add', { name: 'New' });
+  assert.ok(![...you.profiles.map(q => q.id), you.id, ...D.creators.map(c => c.id)].includes(next.id), 'new ids don’t clash with restored ones');
+  // An older backup has none of this, and a broken one can't bring in nonsense.
+  for (const p of saved.people) { delete p.profiles; delete p.prefs.all; delete p.prefs.profiles; p.prefs.filters = false; }
+  await other.feed.act('restore', { backup: saved });
+  assert.deepEqual([other.D.people[0].profiles, other.D.people[0].prefs.all, other.D.people[0].prefs.profiles], [[], true, false]);
+  saved.people[0].profiles = [{ id: 5, name: 'x'.repeat(99), src: ['nope', cats, 7] }, null, 'hi', { name: 'no id' }];
+  await other.feed.act('restore', { backup: saved });
+  assert.deepEqual(other.D.people[0].profiles, [{ id: '5', name: 'x'.repeat(24), src: [cats], sent: false }]);
+});
+
+test('the first visit can make a profile for each thing you like', async () => {
+  const { feed, D } = setup([]);
+  const r = await feed.act('start', { name: 'You', preset: 'me', inputs: ['cats.a.com', 'kittens.a.com', 'comics.a.com'], profiles: [{ name: 'Cats', inputs: ['cats.a.com', 'kittens.a.com'] }, { name: 'Comics', inputs: ['comics.a.com'] }, { name: 'Dogs', inputs: ['gone.a.com'] }] });
+  assert.equal(r.added.length, 3);
+  assert.deepEqual(D.people[0].profiles.map(q => [q.name, q.src.length]), [['Cats', 2], ['Comics', 1]]);
 });

@@ -1,132 +1,99 @@
-// The whole app, started the way you'd start it on a homelab server, with a pretend feed bridge
-// on this computer standing in for RSSHub. Add people, add a bridge and a source, check, review,
-// and open each person's feed, all over real http.
-import { test, before, after } from 'node:test';
+// Starts the real web server with the demo and talks to it the way a browser would.
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const jpg = n => Buffer.concat([Buffer.from('ffd8ffe000104a464946000101', 'hex'), Buffer.from([n])]);
-let app, bridge, port, base, out = '';
-
-const req = (p, { method = 'GET', body, headers = {} } = {}) => new Promise((resolve, reject) => {
-  const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-  const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...headers } }, res => {
-    const parts = []; res.on('data', c => parts.push(c));
-    res.on('end', () => { const buf = Buffer.concat(parts); let json = null; try { json = JSON.parse(buf); } catch {} resolve({ status: res.statusCode, headers: res.headers, buf, json }); });
-  });
-  r.on('error', reject); r.end(data);
+const APP = fileURLToPath(new URL('../server/index.mjs', import.meta.url));
+// Makes looking up a file take 30 ms, so a test can hang up in the middle of it.
+const SLOW = 'data:text/javascript,' + encodeURIComponent("import fs from 'node:fs'; const stat = fs.stat; fs.stat = (p, done) => stat(p, (...r) => setTimeout(() => done(...r), 30));");
+let child, port, key, feedPath;
+const ask = (method, path, { headers = {}, body, host } = {}) => new Promise((done, fail) => {
+  const data = body === undefined ? undefined : JSON.stringify(body);
+  const r = http.request({ host: '127.0.0.1', port, method, path, headers: { Host: host || `localhost:${port}`, ...(data && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }), ...headers } }, res => {
+    const parts = []; res.on('data', c => parts.push(c)); res.on('end', () => { const buf = Buffer.concat(parts); let json; try { json = JSON.parse(buf); } catch {} done({ status: res.statusCode, headers: res.headers, buf, json, text: buf.toString() }); });
+  }); r.on('error', fail); r.end(data);
 });
-const act = async (name, body = {}) => { const r = await req('/api/act/' + name, { method: 'POST', body }); assert.equal(r.status, 200, `${name}: ${r.buf}`); return r.json; };
-
+const act = (name, body, more) => ask('POST', '/api/act/' + name, { body, ...more });
 before(async () => {
-  bridge = http.createServer((q, res) => {
-    if (q.url === '/instagram/user/memes') {
-      res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
-      return res.end(`<rss><channel><title>memes on Instagram</title><link>https://www.instagram.com/memes/</link>
-        <item><title>first</title><guid>a</guid><pubDate>${new Date(Date.now() - 12e4).toUTCString()}</pubDate><description>&lt;img src="${base}/img/1.jpg"&gt;</description></item>
-        <item><title>second</title><guid>b</guid><pubDate>${new Date(Date.now() - 6e4).toUTCString()}</pubDate><description>&lt;img src="${base}/img/2.jpg"&gt;</description></item></channel></rss>`);
-    }
-    const m = q.url.match(/^\/img\/(\d)\.jpg$/);
-    if (m) { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); return res.end(jpg(+m[1])); }
-    res.writeHead(404); res.end();
-  });
-  await new Promise(r => bridge.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${bridge.address().port}`;
-  port = 20000 + Math.floor(Math.random() * 20000);
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'zf-server-'));
-  app = spawn(process.execPath, [path.join(ROOT, 'server/index.mjs'), '--port', String(port), '--data', data, '--lan', '--url', `http://homelab.lan:${port}`], { stdio: ['ignore', 'pipe', 'pipe'] });
-  app.stdout.on('data', c => { out += c; }); app.stderr.on('data', c => { out += c; });
-  for (let i = 0; i < 50 && !out.includes('is running'); i++) await new Promise(r => setTimeout(r, 100));
-  assert.match(out, /is running/);
+  child = spawn(process.execPath, ['--import', SLOW, APP, '--demo', '--lan', '--port', '0']); let out = '';
+  await new Promise((ok, no) => { child.stdout.on('data', d => { out += d; if (/Ctrl\+C/.test(out)) ok(); }); child.on('exit', () => no(new Error(out))); });
+  port = +out.match(/localhost:(\d+)/)[1]; key = out.match(/key=([\w-]+)/)?.[1];
+  const s = (await ask('GET', '/api/state')).json; key ||= new URL(s.managerLink).searchParams.get('key'); feedPath = new URL(s.people[0].link).pathname;
 });
-after(() => { if (process.env.ZF_DEBUG) console.error(out); app?.kill(); bridge?.close(); });
+after(() => child.kill());
 
-test('a server with no screen prints the link to manage it from another device', async () => {
-  const key = out.match(/\?key=([\w-]+)/)?.[1];
-  assert.ok(key, out);
-  assert.match(out, new RegExp(`http://homelab.lan:${port}/\\?key=`));
-  // From another device (here: a reverse proxy saying so), managing needs that key.
-  const away = { 'X-Forwarded-For': '192.168.1.50', Host: `homelab.lan:${port}` };
-  assert.equal((await req('/api/state', { headers: away })).status, 403);
-  const login = await req('/?key=' + key, { headers: away });
-  assert.equal(login.status, 302);
-  const cookie = login.headers['set-cookie'][0].split(';')[0];
-  assert.equal((await req('/api/state', { headers: { ...away, Cookie: cookie } })).status, 200);
-});
-
-test('only names on your own network are answered', async () => {
-  assert.equal((await req('/', { headers: { Host: `homelab.lan:${port}` } })).status, 200);
-  assert.equal((await req('/', { headers: { Host: `nas:${port}` } })).status, 200);
-  assert.equal((await req('/', { headers: { Host: `feed.home.arpa:${port}` } })).status, 200);
-  assert.equal((await req('/', { headers: { Host: 'attacker.example' } })).status, 421);
-  assert.equal((await req('/api/act/settings', { method: 'POST', body: {}, headers: { Origin: 'https://attacker.example' } })).status, 403);
-});
-
-test('people, a bridge, a source, review and feeds all work together', async () => {
-  await act('person_add', { name: 'Zom', preset: 'me' });
-  await act('person_add', { name: 'Kid', preset: 'kid' });
-  let S = (await req('/api/state')).json;
-  const [zom, kid] = S.people;
-  assert.equal(zom.link.startsWith(`http://homelab.lan:${port}/f/`), true, 'feed links use the address phones use');
-  await act('person_set', { id: kid.id, prefs: { quiet: '' } });
-
-  // Without the bridge added, its address is refused.
-  const refused = await req('/api/act/creator_add', { method: 'POST', body: { input: base + '/instagram/user/memes' } });
-  assert.equal(refused.status, 400);
-  assert.match(refused.json.error, /https/);
-
-  await act('settings', { bridges: base });
-  const added = await act('creator_add', { input: base + '/instagram/user/memes' });
-  assert.equal(added.name, 'memes on Instagram');
-  assert.equal(added.added, 2, added.error);
-
-  S = (await req('/api/state')).json;
-  assert.equal(S.waiting, 2, 'the curated kid’s posts wait for review');
-  const mine = (await req('/api/feed/' + zom.link.split('/f/')[1])).json;
-  assert.deepEqual(mine.items.map(i => i.text).sort(), ['first', 'second'], 'Everything gets them straight away');
-  const pic = await req(mine.items[0].media[0].src);
-  assert.equal(pic.status, 200);
-  assert.equal(pic.headers['content-type'], 'image/jpeg');
-  assert.equal(pic.buf[0], 0xff);
-
-  const first = S.pending.find(x => x.text === 'first');
-  await act('review', { id: first.id, ok: true, people: [kid.id] });
-  await act('review', { id: S.pending.find(x => x.text === 'second').id, ok: false });
-  const theirs = (await req('/api/feed/' + kid.link.split('/f/')[1])).json;
-  assert.deepEqual(theirs.items.map(i => i.text), ['first']);
-  assert.equal(theirs.items[0].link, '', 'no links out for a young kid');
-  assert.equal(theirs.left, 4, 'five a day, one handed out');
-
-  // Saving from the feed, and a feed link can't see anyone else's posts.
-  const t = kid.link.split('/f/')[1];
-  assert.equal((await req(`/api/feed/${t}/heart`, { method: 'POST', body: { id: theirs.items[0].id, on: true } })).status, 200);
-  const other = mine.items.find(i => i.text === 'second');
-  assert.equal((await req(`/api/feed/${t}/heart`, { method: 'POST', body: { id: other.id, on: true } })).status, 404);
-
-  // Checking again brings nothing twice.
-  const again = await act('pull', {});
-  assert.equal(again.added, 0);
-
-  // Every browser asks for these as soon as a page opens. They used to stop the whole app.
-  for (const p of ['/manifest.webmanifest', `/f/${t}/manifest.webmanifest`]) {
-    const m = await req(p);
-    assert.equal(m.status, 200, p);
-    assert.equal(m.headers['content-type'], 'application/manifest+json');
-    assert.ok(JSON.parse(m.buf).icons.length);
+test('pages load with their safety headers, and assets are cached by their contents', async () => {
+  for (const p of ['/', feedPath, '/assets/feed.js', '/assets/manager.js', '/assets/zb.css', '/icon.svg', '/icon-192.png', '/manifest.webmanifest', feedPath + '/manifest.webmanifest', '/robots.txt', '/healthz']) {
+    const r = await ask('GET', p); assert.equal(r.status, 200, p); assert.match(r.headers['content-security-policy'], /default-src 'self'/); assert.equal(r.headers['x-content-type-options'], 'nosniff');
   }
-  assert.equal((await req('/api/state')).status, 200, 'still running');
-
-  // The manager and feed pages and their scripts are served.
-  for (const p of ['/', '/assets/manager.js', '/assets/feed.js', '/assets/zb.css', '/f/' + t, `/f/${t}/manifest.webmanifest`]) assert.equal((await req(p)).status, 200, p);
+  const a = await ask('GET', '/assets/feed.js'); assert.equal((await ask('GET', '/assets/feed.js', { headers: { 'If-None-Match': a.headers.etag } })).status, 304);
+  for (const p of ['/assets/../server/index.mjs', '/assets/%2e%2e%2fserver%2findex.mjs', '/img/..%2fzoms-feed.json', '/img/../zoms-feed.json', '/nope']) assert.equal((await ask('GET', p)).status, 404, p);
 });
 
-test('npm test runs every test file', () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.match(pkg.scripts.test, /test\/\*\.test\.mjs/);
+test('managing needs this computer or the manager link', async () => {
+  const far = { host: `192.168.1.20:${port}` };
+  assert.match((await ask('GET', '/', far)).text, /manager link/); assert.equal((await ask('GET', '/api/state', far)).status, 403);
+  assert.equal((await ask('GET', '/api/state', { headers: { 'X-Forwarded-For': '1.2.3.4' } })).status, 403, 'a proxy on this computer isn’t you');
+  assert.equal((await ask('GET', '/?key=wrong', far)).headers['set-cookie'], undefined);
+  const ok = await ask('GET', '/?key=' + key, far); assert.equal(ok.status, 302); assert.match(ok.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
+  assert.equal((await ask('GET', '/api/state', { ...far, headers: { Cookie: 'zf_key=' + key } })).status, 200);
+  assert.equal((await ask('GET', '/', { host: 'evil.example' })).status, 421, 'other names are refused');
+});
+
+test('other websites can’t press buttons here', async () => {
+  assert.equal((await act('pull', {}, { headers: { Origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await ask('POST', '/api/act/pull', { headers: { 'Content-Type': 'text/plain' } })).status, 403);
+  assert.equal((await ask('PUT', '/api/state')).status, 405);
+  assert.equal((await ask('POST', '/api/act/settings', { body: [1] })).status, 400);
+  assert.equal((await act('nope', {})).status, 404);
+  assert.equal((await ask('POST', '/api' + feedPath.replace('/f/', '/feed/') + '/seen', { body: { ids: ['x'.repeat(4e5)] } })).status, 413);
+});
+
+test('a feed link opens one feed: reading, saving, sending and the zip', async () => {
+  const api = '/api' + feedPath.replace('/f/', '/feed/'), f = (await ask('GET', api)).json;
+  assert.ok(f.items.length > 5); assert.ok(f.friends.length); assert.equal((await ask('GET', api + '/saved.zip')).status, 404, 'nothing saved yet');
+  const id = f.items[0].id; assert.equal((await ask('POST', api + '/heart', { body: { id, on: true } })).status, 200);
+  const z = await ask('GET', api + '/saved.zip'); assert.equal(z.headers['content-type'], 'application/zip'); assert.equal(z.buf.subarray(0, 2).toString(), 'PK');
+  assert.equal((await ask('POST', api + '/seen', { body: { ids: [id] } })).status, 200); assert.equal((await ask('GET', api)).json.items.find(x => x.id === id).seen, true);
+  assert.equal((await ask('GET', '/api/feed/aaaaaaaaaaaaaaa')).status, 410);
+});
+
+test('videos can be played from any point', async () => {
+  const f = (await ask('GET', '/api' + feedPath.replace('/f/', '/feed/'))).json, src = f.items.flatMap(x => x.media).find(m => m.kind === 'video').src;
+  const all = await ask('GET', src), size = all.buf.length, part = async r => { const x = await ask('GET', src, { headers: { Range: r } }); return [x.status, x.headers['content-range'], x.buf.length]; };
+  assert.deepEqual(await part('bytes=0-1'), [206, `bytes 0-1/${size}`, 2]); assert.deepEqual(await part('bytes=-10'), [206, `bytes ${size - 10}-${size - 1}/${size}`, 10]);
+  assert.deepEqual(await part(`bytes=-${size * 2}`), [206, `bytes 0-${size - 1}/${size}`, size]); assert.equal((await part(`bytes=${size}-`))[0], 416);
+  assert.equal((await ask('HEAD', src)).headers['content-length'], String(size));
+});
+
+test('searching, looking and following work from start to finish', async () => {
+  const found = (await act('find', { q: 'penguin' })).json.found; assert.ok(found.length);
+  const p = (await act('preview', { input: found[0].input })).json; assert.ok(p.items.length); assert.equal((await ask('GET', p.items[0].src)).status, 200);
+  assert.equal((await ask('GET', p.items[0].src, { host: `192.168.1.20:${port}` })).status, 403);
+  assert.ok((await act('creator_add', { input: found[0].input })).json.added > 0); assert.equal((await act('creator_add', { input: found[0].input })).status, 400, 'not twice');
+  assert.match((await act('creator_add', { input: 'https://reddit.com/r/memes' })).json.error, /Reddit/);
+});
+
+test('browsers that hang up halfway don’t bring it down', async () => {
+  const f = (await ask('GET', '/api' + feedPath.replace('/f/', '/feed/'))).json, paths = [...f.items.flatMap(x => x.media.map(m => m.src)), '/assets/feed.js', '/api/state', feedPath];
+  await Promise.all(paths.map(p => new Promise(done => {
+    const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${p} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`, () => setTimeout(() => s.resetAndDestroy(), 10)));
+    s.on('error', () => {}); s.on('close', done);
+  })));
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal((await ask('GET', '/healthz')).text, 'ok'); assert.equal(child.exitCode, null);
+});
+
+test('a PIN locks managing, not feeds, and guessing gets slow', async () => {
+  const pin = '2468', set = await ask('POST', '/api/pin', { body: { pin } }); assert.equal(set.status, 200);
+  const mine = { headers: { Cookie: set.headers['set-cookie'][0].split(';')[0] } };
+  assert.equal((await ask('GET', '/api/state', mine)).status, 200); assert.equal((await ask('GET', '/api/state')).status, 401); assert.match((await ask('GET', '/')).text, /Enter the PIN/); assert.equal((await ask('GET', feedPath)).status, 200);
+  assert.ok(!JSON.stringify((await ask('GET', '/api/backup', mine)).json).includes('hash":"' + pin), 'backups don’t hold the PIN');
+  assert.equal((await ask('POST', '/api/unlock', { body: { pin: '0000' } })).status, 403); const again = await ask('POST', '/api/unlock', { body: { pin } }); assert.equal(again.status, 200);
+  for (let i = 0; i < 5; i++) await ask('POST', '/api/unlock', { body: { pin: '0000' } });
+  assert.equal((await ask('POST', '/api/unlock', { body: { pin } })).status, 429, 'even the right one has to wait now');
+  await ask('POST', '/api/lock', { body: {}, ...mine }); assert.equal((await ask('GET', '/api/state', mine)).status, 401);
 });

@@ -1,7 +1,7 @@
 {
   "name": "zoms-feed",
-  "version": "0.3.0",
-  "description": "Zom's Feed by ZomBeatz Media: a picture feed you curate yourself from public posts on Bluesky, Lemmy, Mastodon, Tumblr and website feeds. Runs on your own computer, read-only, no sign-in.",
+  "version": "0.4.0",
+  "description": "Zom's Feed by ZomBeatz Media: a meme and picture feed you curate yourself from public posts on Bluesky, Lemmy, the fediverse, Pinterest, Tumblr, comics and more. Runs on your own computer, read-only, no sign-in.",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,8 +10,13 @@
   "scripts": {
     "start": "node server/index.mjs",
     "demo": "node server/index.mjs --demo",
-    "test": "node --test test/*.test.mjs"
+    "autostart": "node server/autostart.mjs",
+    "test": "node --test"
   },
   "license": "MIT",
-  "author": "ZomBeatz Media <info@zombeatzmedia.com>"
+  "author": "ZomBeatz Media <info@zombeatzmedia.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZomBeatz/Zoms-Feed.git"
+  }
 }

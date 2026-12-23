@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0 (2026-12-22)
+
+- Profiles: give a feed smaller feeds inside it, each following its own sources, and swap between them with tabs or the number keys. Each one shows what's new and keeps your place. Make them right in the feed, for anyone from the People tab, or on your first visit from what you like.
+- Many more services: Pinterest, Flickr, DeviantArt, ArtStation, Odysee, Coub, Are.na, PeerTube, PieFed, Mbin, Pixelfed, Misskey, Loops, Threads accounts shared to the fediverse, Bluesky lists and starter packs, what's popular on a server, iNaturalist, Openverse, Wikimedia Commons, two art museums, NASA, random animals, dad jokes and old xkcd comics.
+- Search: type a word to find communities, accounts, feeds and hashtags about it. Look at a source's latest pictures before you follow it.
+- First visit: pick whose feed it is and what you like, and it follows good places to start.
+- The player is rebuilt: posts with several pictures, tap to see it bigger, tall comics that scroll, a bar to move through videos, a grid, and a mixed order where sources take turns.
+- Send memes to other people in the house. Curated feeds still wait for your OK.
+- What you've seen follows you across devices. Saved memes download as one zip file.
+- Review as a grid, and approve the good ones and skip the rest in one go.
+- Send several files, a pasted picture or a link, with a caption.
+- A PIN for the manager, a new manager link when you want one, and https with your own certificate.
+- Starts by itself when you log in, on Linux, macOS and Windows.
+- The same picture is recognized when it's been resized or saved again. New rule to skip posts tagged as made by AI. Adult results are left out of searches.
+- Posts nobody reviews are forgotten after a while. People added later get what's already here.
+- One site being down no longer stops the others, and it's checked less often until it's back.
+- Fixed: leaving a page while its pictures were loading could stop the whole app.
+- Fixed: posts with no date or a wrong date could keep newer ones from coming in.
+- Data files can only be read by you, and saving keeps trying when the disk is full.
+
 ## 0.3.0 (2026-12-22)
 
 - Fixed: the app stopped as soon as a browser opened the manager or a feed, because the home screen app file (the manifest) wasn't sent correctly. One bad request can no longer stop the whole app.

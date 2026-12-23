@@ -1,7 +1,7 @@
 # Zom's Feed on a homelab server.
 # 1. Change ZOMS_FEED_URL to the address your phone uses to reach this server.
 # 2. Run: docker compose up -d
-# 3. Run: docker compose logs zoms-feed   and open the "Manage it from another device" link it prints.
+# 3. Run: docker compose logs zoms-feed   and open the "Manage from elsewhere" link it prints.
 services:
   zoms-feed:
     build: .

@@ -1,178 +1,240 @@
 #!/usr/bin/env node
 // Zom's Feed: a small web server on your own computer.
-//   node server/index.mjs            your real feed, saved in ./data
-//   node server/index.mjs --demo     made-up demo, never goes online, thrown away when you stop it
-// Options: --port 4870  --data ./data  --lan (let phones and tablets on your Wi-Fi open feeds)
-//          --url http://homelab.lan:4870 (the address other devices use, for links and QR codes)
-// Each option can also be set with ZOMS_FEED_PORT, ZOMS_FEED_DATA, ZOMS_FEED_LAN=1 and ZOMS_FEED_URL.
+//   npm start                your real feed, saved in ./data
+//   npm run demo             made-up demo, never goes online, thrown away when you stop it
+// Options, after "npm start --":
+//   --lan                    let phones, tablets and TVs on your Wi-Fi open feeds
+//   --port 4870              use another port
+//   --data ./data            keep everything in another folder
+//   --open                   open the manager in your browser
+//   --url http://homelab.lan:4870   the address other devices use, for links and codes
+//   --cert file --key file   serve over https with your own certificate
+//   --reset-pin              forget the manager PIN
+// These also work as ZOMS_FEED_LAN=1, ZOMS_FEED_PORT, ZOMS_FEED_DATA and ZOMS_FEED_URL.
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { pipeline, Readable } from 'node:stream';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './store.mjs';
 import { Feed } from './feed.mjs';
+import { zip } from './zip.mjs';
 import * as sources from './sources.mjs';
-import { sniff, VERSION } from './net.mjs';
+import { VERSION } from './net.mjs';
 import { demoSource, seedDemo } from './demo.mjs';
 
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const WEB = path.join(ROOT, 'web');
+const HERE = fileURLToPath(import.meta.url), ROOT = path.dirname(path.dirname(HERE)), WEB = path.join(ROOT, 'web');
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf('--' + name); return i < 0 ? dflt : args[i + 1]; };
 const flag = name => args.includes('--' + name);
-if (flag('help')) { console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 8).map(l => l.replace(/^\/\/ ?/, '')).join('\n')); process.exit(0); }
+const quit = msg => { console.error(msg); process.exit(1); };
+if (flag('help')) { console.log(fs.readFileSync(HERE, 'utf8').split('\n').slice(1, 13).map(l => l.replace(/^\/\/ ?/, '')).join('\n')); process.exit(0); }
 
-const env = process.env;
 const DEMO = flag('demo');
-const LAN = flag('lan') || /^(1|true|yes)$/i.test(env.ZOMS_FEED_LAN || '');
-const PORT = +opt('port', env.ZOMS_FEED_PORT || env.PORT || (DEMO ? 4871 : 4870));
-// The address phones and other computers use to reach this one, when "localhost" or the Wi-Fi
-// address isn't right: a name like http://homelab.lan:4870, or the address of a reverse proxy.
+const LAN = flag('lan') || /^(1|true|yes)$/i.test(process.env.ZOMS_FEED_LAN || '');
+const PORT = +opt('port', process.env.ZOMS_FEED_PORT || process.env.PORT || (DEMO ? 4871 : 4870));
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) quit('That port isn’t a number from 0 to 65535.');
+const DATA = DEMO ? fs.mkdtempSync(path.join(os.tmpdir(), 'zoms-feed-demo-')) : path.resolve(opt('data', process.env.ZOMS_FEED_DATA || path.join(ROOT, 'data')));
+// The address phones and other computers use to reach this one, when its Wi-Fi address isn't right:
+// a name like http://homelab.lan:4870, or the address of a reverse proxy in front of it.
 const PUBLIC = (() => {
-  const v = opt('url', env.ZOMS_FEED_URL || ''); if (!v) return '';
-  try { const u = new URL(v); if (!/^https?:$/.test(u.protocol)) throw 0; return u.origin; }
-  catch { console.error(`--url should look like http://homelab.lan:${PORT}`); process.exit(1); }
+  const v = opt('url', process.env.ZOMS_FEED_URL || ''); if (!v) return '';
+  try { const u = new URL(v); if (/^https?:$/.test(u.protocol)) return u.origin; } catch {}
+  quit(`--url should look like http://homelab.lan:${PORT}`);
 })();
-const DATA = DEMO ? fs.mkdtempSync(path.join(os.tmpdir(), 'zoms-feed-demo-')) : path.resolve(opt('data', env.ZOMS_FEED_DATA || path.join(ROOT, 'data')));
+const CERT = opt('cert'), KEY = opt('key');
+if (!CERT !== !KEY) quit('Use --cert and --key together.');
 
-const store = openStore(DATA);
-const feed = Feed(store, DEMO ? demoSource() : { ...sources, sniff });
-if (DEMO) await seedDemo(store, feed);
+let store;
+try { store = openStore(DATA); } catch (e) { quit(`Can't use the data folder ${DATA}: ${e.message}`); }
+if (flag('reset-pin') && store.data.pin) { store.data.pin = null; store.saveNow(); console.log('The manager PIN is gone.'); }
+const feed = Feed(store, DEMO ? demoSource() : sources);
+if (DEMO) await seedDemo(store, feed); else store.sweep();
 
 // ---------- who may do what ----------
 // Managing works from this computer. From another device it needs the manager link (it holds a key).
-// A feed link (/f/...) only opens that one person's feed.
-const loopback = a => a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
-// A request passed along by a reverse proxy on this computer also comes from 127.0.0.1, so it
-// only counts as "this computer" when no proxy says it came from somewhere else.
-const proxied = req => !!(req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip']);
-const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map(c => c.split('=')).find(([k]) => k === name)?.[1];
-const isManager = req => (loopback(req.socket.remoteAddress) && !proxied(req)) || cookie(req, 'zf_key') === store.data.managerKey;
+// With a PIN set, both need the PIN too. A feed link (/f/...) only opens that one person's feed.
+const equal = (a, b) => { const h = s => crypto.createHash('sha256').update(String(s)).digest(); return crypto.timingSafeEqual(h(a), h(b)); };
+const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map(c => c.split('=')).find(([k]) => k === name)?.[1] || '';
+const hostName = req => String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+const localName = h => h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '::1';
+// Something passing requests along (a proxy or a tunnel) also connects from this computer, but isn't you.
+const here = req => /^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress || '') && localName(hostName(req)) && !['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'cf-connecting-ip'].some(k => req.headers[k]);
+const hasKey = req => here(req) || equal(cookie(req, 'zf_key'), store.data.managerKey);
 // Names that only exist on your own network. Anything else is refused, so a website can't point a
 // name it owns at this computer and talk to Zom's Feed through your browser.
-const LOCAL_NAME = /(^[a-z0-9-]+$)|\.(local|lan|home|home\.arpa|internal|localdomain|intranet)$/i;
-const PUBLIC_HOST = PUBLIC && new URL(PUBLIC).hostname.replace(/^\[|\]$/g, '').toLowerCase();
-const hostName = req => (req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
-const hostOK = req => { const h = hostName(req); return h === 'localhost' || h.endsWith('.localhost') || /^[\d.]+$/.test(h) || h.includes(':') || h === PUBLIC_HOST || (LAN && LOCAL_NAME.test(h)); };
+const NEARBY = /^[a-z0-9-]+$|\.(local|lan|home|home\.arpa|internal|localdomain|intranet)$/, OUTSIDE = PUBLIC && new URL(PUBLIC).hostname.replace(/^\[|\]$/g, '');
+const hostOK = req => { const h = hostName(req); return localName(h) || /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(':') || (OUTSIDE && h === OUTSIDE) || (LAN && NEARBY.test(h)); };
 const sameOrigin = req => !req.headers.origin || req.headers.origin.replace(/^https?:\/\//, '') === req.headers.host || (PUBLIC && req.headers.origin === PUBLIC);
 
-const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', json: 'application/json', webmanifest: 'application/manifest+json', txt: 'text/plain; charset=utf-8' };
+// The PIN is only kept scrambled. After a few wrong tries it makes you wait, longer each time.
+const scramble = (pin, salt) => crypto.scryptSync(String(pin), salt, 32).toString('base64url');
+const unlocked = new Map(); let wrong = 0, waitUntil = 0;
+const DAYS = 864e5;
+const isOpen = req => !store.data.pin || (unlocked.get(cookie(req, 'zf_pin')) || 0) > Date.now();
+const isManager = req => hasKey(req) && isOpen(req);
+const stop = (msg, status = 400) => { throw Object.assign(new Error(msg), { status }); };
+function checkPin(pin) {
+  const left = Math.ceil((waitUntil - Date.now()) / 1000); if (left > 0) stop(`Too many tries. Wait ${left} second${left === 1 ? '' : 's'}.`, 429);
+  if (equal(scramble(pin, store.data.pin.salt), store.data.pin.hash)) { wrong = 0; return; }
+  if (++wrong >= 5) waitUntil = Date.now() + Math.min(3600, 15 * 2 ** (wrong - 5)) * 1000;
+  stop('That’s not the PIN.', 403);
+}
+const sameSite = req => `Path=/; HttpOnly; SameSite=Strict${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
+function unlock(req) {
+  for (const [k, t] of unlocked) if (t < Date.now()) unlocked.delete(k);
+  const id = crypto.randomBytes(24).toString('base64url'); unlocked.set(id, Date.now() + 7 * DAYS);
+  return { 'Set-Cookie': `zf_pin=${id}; ${sameSite(req)}; Max-Age=${7 * 86400}` };
+}
+
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', json: 'application/json', webmanifest: 'application/manifest+json', txt: 'text/plain; charset=utf-8', zip: 'application/zip' };
 const HEAD = {
-  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Resource-Policy': 'same-origin',
   'X-Robots-Tag': 'noindex, nofollow', // a private app on your own computer, never for search engines
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 function send(res, status, body, type = 'json', extra = {}) {
-  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  if (res.destroyed) return;
+  if (res.headersSent) return res.destroy();
   res.writeHead(status, { ...HEAD, 'Content-Type': TYPES[type] || 'application/octet-stream', 'Cache-Control': 'no-store', ...extra });
-  res.end(data);
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
+// Sends a stream. If the file disappears halfway, or the browser has already moved on, only this
+// answer breaks off, not the whole app.
+const pour = (from, res) => { if (res.destroyed || res.writableEnded) return from.destroy(); pipeline(from, res, () => {}); };
 // Serves a file, with byte ranges so videos can seek and play on iPhones.
-function file(res, p, cache = 'no-cache', req) {
+function file(res, p, cache, req) {
   fs.stat(p, (err, st) => {
-    if (err || !st.isFile()) return send(res, 404, 'Not found', 'html');
-    const type = TYPES[path.extname(p).slice(1)] || 'application/octet-stream';
-    const m = String(req?.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
-    if (m && (m[1] || m[2])) {
-      let a = m[1] ? +m[1] : st.size - +m[2], b = m[1] && m[2] ? Math.min(+m[2], st.size - 1) : st.size - 1;
-      if (a > b || a >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
-      res.writeHead(206, { ...HEAD, 'Content-Type': type, 'Cache-Control': cache, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${a}-${b}/${st.size}`, 'Content-Length': b - a + 1 });
-      return fs.createReadStream(p, { start: a, end: b }).pipe(res);
+    if (res.destroyed) return;
+    if (err || !st.isFile()) return send(res, 404, 'Not found', 'txt');
+    const tag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`, head = { ...HEAD, 'Content-Type': TYPES[path.extname(p).slice(1)] || 'application/octet-stream', 'Cache-Control': cache, 'Accept-Ranges': 'bytes', ETag: tag };
+    if (req.headers['if-none-match'] === tag) { res.writeHead(304, head); return res.end(); }
+    const m = String(req.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
+    let a = 0, b = st.size - 1, part = false;
+    if (m && (m[1] || m[2]) && (!req.headers['if-range'] || req.headers['if-range'] === tag)) {
+      part = true;
+      if (m[1]) { a = +m[1]; if (m[2]) b = Math.min(+m[2], b); } else a = Math.max(0, st.size - +m[2]);
+      if (a > b || a >= st.size) { res.writeHead(416, { ...HEAD, 'Content-Range': `bytes */${st.size}` }); return res.end(); }
     }
-    res.writeHead(200, { ...HEAD, 'Content-Type': type, 'Cache-Control': cache, 'Accept-Ranges': 'bytes', 'Content-Length': st.size });
-    fs.createReadStream(p).pipe(res);
+    res.writeHead(part ? 206 : 200, { ...head, 'Content-Length': Math.max(0, b - a + 1), ...(part && { 'Content-Range': `bytes ${a}-${b}/${st.size}` }) });
+    if (req.method === 'HEAD' || !st.size) return res.end();
+    pour(fs.createReadStream(p, { start: a, end: b }), res);
   });
 }
-async function body(req) {
+const asset = (req, res, name) => file(res, path.join(WEB, name), 'no-cache', req);
+async function body(req, max) {
   let size = 0; const parts = [];
-  for await (const c of req) { size += c.length; if (size > 85e6) throw Object.assign(new Error('That’s too big to send.'), { status: 413 }); parts.push(c); }
-  try { return JSON.parse(Buffer.concat(parts).toString() || '{}'); } catch { throw Object.assign(new Error('Bad request.'), { status: 400 }); }
+  if (+req.headers['content-length'] > max) stop('That’s too big to send.', 413);
+  for await (const c of req) { size += c.length; if (size > max) stop('That’s too big to send.', 413); parts.push(c); }
+  let b; try { b = JSON.parse(Buffer.concat(parts).toString() || '{}'); } catch { stop('Bad request.'); }
+  return b && typeof b === 'object' && !Array.isArray(b) ? b : stop('Bad request.');
 }
 // Links for other devices use this computer's Wi-Fi address, since "localhost" only works here.
-const lanIp = () => Object.values(os.networkInterfaces()).flat().find(i => i?.family === 'IPv4' && !i.internal)?.address;
-const isLocalHost = h => h === 'localhost' || h.endsWith('.localhost') || h.startsWith('127.') || h === '::1';
-// The address to put in links: the one you set with --url, or the one this page was opened with.
-// Opened as "localhost" with --lan, links use this computer's Wi-Fi address so phones can open them.
-const base = req => PUBLIC ? PUBLIC : LAN && isLocalHost(hostName(req)) && lanIp() ? `http://${lanIp()}:${PORT}` : `http://${req.headers.host}`;
+const SKIP = /^(docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|wg|tailscale|zt|utun)/i; // not Wi-Fi: virtual machines, containers and VPNs
+const lanIp = () => { const all = Object.entries(os.networkInterfaces()).flatMap(([n, l]) => l.map(i => ({ ...i, n }))).filter(i => i.family === 'IPv4' && !i.internal); return (all.find(i => !SKIP.test(i.n)) || all[0])?.address; };
+const scheme = CERT ? 'https' : 'http';
+let port = PORT;
+const base = req => PUBLIC || (LAN && localName(hostName(req)) && lanIp() ? `${scheme}://${lanIp()}:${port}` : `${scheme}://${req.headers.host}`);
 
-const server = http.createServer(async (req, res) => {
-  try {
-    if (!hostOK(req)) return send(res, 421, 'Wrong address', 'html');
-    const url = new URL(req.url, 'http://x'), p = url.pathname;
-    if (req.method === 'POST' && (!sameOrigin(req) || !String(req.headers['content-type']).startsWith('application/json'))) return send(res, 403, { error: 'Not allowed.' });
+// A home screen icon opens the feed, or the manager, as its own app.
+const manifest = (res, name, start) => send(res, 200, { name, short_name: name.length > 12 ? 'Zom’s Feed' : name, id: start, start_url: start, scope: start, display: 'standalone', background_color: '#14161c', theme_color: '#14161c',
+  icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] }, 'webmanifest');
+const BIG = { upload: 85e6, restore: 20e6, opml: 5e6 };
 
-    // Shared files and pictures
-    if (p.startsWith('/assets/')) return file(res, path.join(WEB, path.basename(p)), 'no-cache');
-    if (p.startsWith('/img/')) return file(res, store.imagePath(p.slice(5)), 'public, max-age=31536000, immutable', req);
+async function answer(req, res) {
+  if (!hostOK(req)) return send(res, 421, 'Zom’s Feed doesn’t answer to that name. Start it with --url and the address you use.', 'txt');
+  const url = new URL(req.url, 'http://x'), p = url.pathname, get = req.method === 'GET' || req.method === 'HEAD', post = req.method === 'POST';
+  if (!get && !post) return send(res, 405, { error: 'Not allowed.' }, 'json', { Allow: 'GET, HEAD, POST' });
+  if (post && (!sameOrigin(req) || !String(req.headers['content-type']).startsWith('application/json'))) return send(res, 403, { error: 'Not allowed.' });
+  let m;
+
+  // Shared files and pictures
+  if (get) {
+    if (p.startsWith('/assets/')) return asset(req, res, path.basename(p));
+    if (p.startsWith('/img/')) return file(res, store.imagePath(p.slice(5)), 'private, max-age=31536000, immutable', req);
+    if (p === '/healthz') return send(res, 200, 'ok', 'txt');
     if (p === '/robots.txt') return send(res, 200, 'User-agent: *\nDisallow: /\n', 'txt');
-    if (p === '/favicon.ico' || p === '/icon.svg') return file(res, path.join(WEB, 'icon.svg'), 'public, max-age=86400');
-    if (/^\/(icon-192|icon-512|apple-touch-icon)\.png$/.test(p)) return file(res, path.join(WEB, p.slice(1)), 'public, max-age=86400');
-    // Lets a feed, or the manager, be added to a home screen as its own app.
-    const manifest = (name, start) => send(res, 200, { name, short_name: name.length > 12 ? 'Zom’s Feed' : name, start_url: start, scope: start, display: 'standalone', background_color: '#14161c', theme_color: '#14161c',
-      icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] }, 'webmanifest');
-    let mf = p.match(/^\/f\/([\w-]{10,})\/manifest\.webmanifest$/);
-    if (mf) { const n = feed.nameFor(mf[1]); return manifest(`${n === 'You' ? 'My' : n + '’s'} Zom’s Feed`, `/f/${mf[1]}`); }
-    if (p === '/manifest.webmanifest') return manifest('Zom’s Feed manager', '/');
-
-    // One person's feed
-    let m = p.match(/^\/f\/([\w-]{10,})$/);
-    if (m && req.method === 'GET') return file(res, path.join(WEB, 'feed.html'));
-    m = p.match(/^\/api\/feed\/([\w-]{10,})(?:\/(heart|hide|ask))?$/);
-    if (m) {
-      if (req.method === 'GET' && !m[2]) return send(res, 200, { ...feed.feed(m[1]), demo: DEMO });
-      if (req.method === 'POST' && m[2]) return send(res, 200, feed.viewer(m[1], m[2], await body(req)));
-    }
-
-    // Managing
-    if (p === '/' && req.method === 'GET') {
-      if (url.searchParams.get('key') === store.data.managerKey) return send(res, 302, '', 'html', { Location: '/', 'Set-Cookie': `zf_key=${store.data.managerKey}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000` });
-      if (!isManager(req)) return file(res, path.join(WEB, 'locked.html'));
-      return file(res, path.join(WEB, 'manager.html'));
-    }
-    if (p.startsWith('/api/')) {
-      if (!isManager(req)) return send(res, 403, { error: 'Open the manager link from the computer running Zom’s Feed.' });
-      if (p === '/api/state' && req.method === 'GET') return send(res, 200, { ...feed.state(base(req)), version: VERSION, demo: DEMO, lan: LAN, managerLink: `${base(req)}/?key=${store.data.managerKey}`, dataDir: DEMO ? '' : DATA });
-      if (p === '/api/backup' && req.method === 'GET') return send(res, 200, feed.backup(), 'json', { 'Content-Disposition': `attachment; filename="zoms-feed-backup-${new Date().toLocaleDateString("en-CA")}.json"` });
-      m = p.match(/^\/api\/act\/([a-z_]+)$/);
-      if (m && req.method === 'POST') return send(res, 200, await feed.act(m[1], await body(req)));
-    }
-    send(res, 404, p.startsWith('/api/') ? { error: 'Not found.' } : 'Not found', p.startsWith('/api/') ? 'json' : 'html');
-  } catch (e) {
-    if (!e.status) console.error(e);
-    // One bad request must never stop the whole app.
-    if (res.headersSent) return res.destroy();
-    try { send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the computer running Zom’s Feed.' }); } catch { res.destroy(); }
+    if (p === '/favicon.ico' || p === '/icon.svg') return asset(req, res, 'icon.svg');
+    if (/^\/(icon-192|icon-512|apple-touch-icon)\.png$/.test(p)) return asset(req, res, p.slice(1));
+    if ((m = p.match(/^\/f\/([\w-]{10,})\/manifest\.webmanifest$/))) { const n = feed.nameFor(m[1]); return manifest(res, `${n === 'You' ? 'My' : n + '’s'} Zom’s Feed`, `/f/${m[1]}`); }
+    if (p === '/manifest.webmanifest') return manifest(res, 'Zom’s Feed manager', '/');
+    if (/^\/f\/[\w-]{10,}$/.test(p)) return asset(req, res, 'feed.html');
   }
+
+  // One person's feed
+  if ((m = p.match(/^\/api\/feed\/([\w-]{10,})(?:\/(heart|hide|ask|seen|send|profile|saved\.zip))?$/))) {
+    if (get && !m[2]) return send(res, 200, { ...feed.feed(m[1]), demo: DEMO, version: VERSION });
+    if (get && m[2] === 'saved.zip') {
+      const { name, files } = feed.savedFiles(m[1]); if (!files.length) stop('Nothing saved yet.', 404);
+      res.writeHead(200, { ...HEAD, 'Content-Type': TYPES.zip, 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="zoms-feed-saved.zip"; filename*=UTF-8''${encodeURIComponent(`${name} saved memes.zip`)}` });
+      return req.method === 'HEAD' ? res.end() : pour(Readable.from(zip(files)), res);
+    }
+    if (post && m[2] && m[2] !== 'saved.zip') return send(res, 200, feed.viewer(m[1], m[2], await body(req, 3e5)));
+  }
+
+  // Managing
+  if (p === '/' && get) {
+    if (url.searchParams.has('key') && equal(url.searchParams.get('key'), store.data.managerKey)) return send(res, 302, '', 'txt', { Location: '/', 'Set-Cookie': `zf_key=${store.data.managerKey}; ${sameSite(req)}; Max-Age=31536000` });
+    return asset(req, res, !hasKey(req) ? 'locked.html' : isOpen(req) ? 'manager.html' : 'pin.html');
+  }
+  if (p === '/api/unlock' && post && hasKey(req)) { const b = await body(req, 1e3); if (store.data.pin) checkPin(b.pin); return send(res, 200, {}, 'json', unlock(req)); }
+  if (p.startsWith('/api/') || p.startsWith('/peek/')) {
+    if (!hasKey(req)) return send(res, 403, { error: 'Open the manager link from the computer running Zom’s Feed.' });
+    if (!isOpen(req)) return send(res, 401, { error: 'Enter the PIN first.' });
+    if (get && p.startsWith('/peek/')) { const x = feed.peek(p.slice(6)); return x ? send(res, 200, x.buf, x.ext, { 'Cache-Control': 'private, max-age=600' }) : send(res, 404, 'Not found', 'txt'); }
+    if (p === '/api/state' && get) return send(res, 200, { ...feed.state(base(req), { src: url.searchParams.get('src') || '', q: url.searchParams.get('q') || '' }), version: VERSION, demo: DEMO, lan: LAN, secure: (PUBLIC || scheme).startsWith('https'), pin: !!store.data.pin, managerLink: `${base(req)}/?key=${store.data.managerKey}`, dataDir: DEMO ? '' : DATA });
+    if (p === '/api/backup' && get) return send(res, 200, feed.backup(), 'json', { 'Content-Disposition': `attachment; filename="zoms-feed-backup-${new Date().toLocaleDateString('en-CA')}.json"` });
+    if (p === '/api/lock' && post) { unlocked.delete(cookie(req, 'zf_pin')); return send(res, 200, {}); }
+    if (p === '/api/pin' && post) {
+      const { now: old, pin } = await body(req, 1e3);
+      if (store.data.pin) checkPin(old ?? '');
+      if (pin && !/^\d{4,12}$/.test(pin)) stop('Use 4 to 12 digits.');
+      const salt = crypto.randomBytes(16).toString('base64url');
+      store.data.pin = pin ? { salt, hash: scramble(pin, salt) } : null; unlocked.clear(); store.save();
+      return send(res, 200, {}, 'json', pin ? unlock(req) : {});
+    }
+    // A new manager link, for when the old one got into the wrong hands. This device keeps working.
+    if (p === '/api/newkey' && post) { store.data.managerKey = store.token(); store.save(); return send(res, 200, {}, 'json', { 'Set-Cookie': `zf_key=${store.data.managerKey}; ${sameSite(req)}; Max-Age=31536000` }); }
+    if (post && (m = p.match(/^\/api\/act\/([a-z_]+)$/))) return send(res, 200, await feed.act(m[1], await body(req, BIG[m[1]] || 1e6)));
+  }
+  send(res, 404, p.startsWith('/api/') ? { error: 'Not found.' } : 'Not found', p.startsWith('/api/') ? 'json' : 'txt');
+}
+const handle = (req, res) => answer(req, res).catch(e => {
+  if (!e.status && e.code !== 'ECONNRESET') console.error(e);
+  send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the computer running Zom’s Feed.' });
 });
+let server;
+try { server = CERT ? https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFileSync(KEY) }, handle) : http.createServer(handle); } catch (e) { quit(`Can't use that certificate: ${e.message}`); }
 
 // Check for new posts on a timer, as often as the house rules say.
 const tick = () => {
   if (DEMO || feed.pulling || !store.data.creators.length) return;
-  if (Date.now() - store.data.lastPull >= store.data.settings.hours * 36e5) feed.pull().then(r => r.added && console.log(`${new Date().toLocaleTimeString()}  ${r.added} new post(s)`)).catch(e => console.error('Check failed:', e.message));
+  if (Date.now() - store.data.lastPull >= store.data.settings.hours * 36e5) feed.pull(undefined, { auto: true }).then(r => r.added && console.log(`${new Date().toLocaleTimeString()}  ${r.added} new post${r.added === 1 ? '' : 's'}`)).catch(e => console.error('Check failed:', e.message));
 };
-setInterval(tick, 5 * 60e3).unref();
-// Clear out old posts every hour too, even when nothing new is coming in.
-setInterval(() => { try { feed.tidy(); store.save(); } catch (e) { console.error('Tidy failed:', e.message); } }, 60 * 60e3).unref();
 
-server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
-  const ip = lanIp(), where = PUBLIC || (LAN && ip ? `http://${ip}:${PORT}` : '');
-  console.log(`\nZom's Feed ${DEMO ? 'demo ' : ''}is running.\n`);
-  console.log(`  Manage it on this computer:   http://localhost:${PORT}/`);
-  if (where) {
-    console.log(`  Feeds on your network:        ${where}/`);
-    // A server with no screen (a homelab box, Docker) needs this to be managed at all.
-    console.log(`  Manage it from another device, open this once there (keep it private):\n    ${where}/?key=${store.data.managerKey}`);
-    if (!PUBLIC && fs.existsSync('/.dockerenv')) console.log('  Running in Docker? Set ZOMS_FEED_URL to the address your phone uses, like http://192.168.1.20:4870');
-  }
+server.on('error', e => quit(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Zom's Feed may be running already. If not, try --port ${PORT + 2}.` : e.message));
+server.listen(PORT, LAN ? undefined : '127.0.0.1', () => {
+  port = server.address().port;
+  const home = `${scheme}://localhost:${port}/`, ip = lanIp(), where = PUBLIC || (LAN && ip ? `${scheme}://${ip}:${port}` : '');
+  console.log(`\nZom's Feed ${VERSION} ${DEMO ? 'demo ' : ''}is running.\n\n  Manage it here:           ${home}`);
+  // A server with no screen (a homelab box, Docker) needs this link to be managed at all.
+  if (where) console.log(`  Manage from elsewhere:    ${where}/?key=${store.data.managerKey}\n                            Keep that link to yourself. It can change everything.`);
+  if (LAN && !PUBLIC && fs.existsSync('/.dockerenv')) console.log('  Running in Docker? Set ZOMS_FEED_URL to the address your phone uses, like http://192.168.1.20:4870');
+  if (!LAN) console.log('  Only this computer can open it. Add --lan for phones, tablets and TVs on your Wi-Fi.');
   console.log(DEMO ? '\n  Demo: made-up data, nothing goes online, everything is thrown away when you stop it.' : `\n  Data folder: ${DATA}`);
   console.log('  Stop it with Ctrl+C.\n');
-  setTimeout(tick, 3000).unref();
+  if (flag('open')) { const [cmd, ...a] = process.platform === 'darwin' ? ['open', home] : process.platform === 'win32' ? ['cmd', '/c', 'start', '', home] : ['xdg-open', home]; spawn(cmd, a, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); }
+  // Old posts are cleared every hour too, even when nothing new is coming in.
+  setInterval(() => { try { feed.tidy(); store.save(); } catch (e) { console.error('Clearing out failed:', e.message); } }, 36e5).unref();
+  setInterval(tick, 5 * 60e3).unref(); setTimeout(tick, 3000).unref();
 });
-server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Try --port ${PORT + 2}.` : e.message); process.exit(1); });
 
-const stop = () => {
-  try { if (DEMO) fs.rmSync(DATA, { recursive: true, force: true }); else store.saveNow(); } catch {}
+const end = () => {
+  try { if (DEMO) fs.rmSync(DATA, { recursive: true, force: true }); else store.saveNow(); } catch (e) { console.error(e.message); }
   process.exit(0);
 };
-process.on('SIGINT', stop); process.on('SIGTERM', stop);
+process.on('SIGINT', end); process.on('SIGTERM', end); process.on('SIGHUP', end);
