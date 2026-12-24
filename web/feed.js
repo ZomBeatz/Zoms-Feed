@@ -3,7 +3,7 @@
 // Videos and GIFs play on their own. With profiles to swap between, a live filter, a grid, a menu to
 // hide or send things, and TV mode.
 (() => {
-  const { $, esc, api, say, ic } = ZB;
+  const { $, esc, api, say, ic } = ZB;             // the phone app adds a few things of its own: check, busy, tools and phone
   const token = location.pathname.split('/').pop(), URL_ = '/api/feed/' + token;
   document.head.insertAdjacentHTML('beforeend', `<link rel="manifest" href="/f/${encodeURIComponent(token)}/manifest.webmanifest">`);
   const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(`zf-${k}-${token}`)); localStorage.setItem(`zf-${k}-${token}`, JSON.stringify(v)); } catch {} };
@@ -136,7 +136,7 @@
     $('#tools').innerHTML = `${P().filters ? `<button type="button" class="ghost tool ${filtering() ? 'on' : ''}" data-a="filter" aria-label="Live filter${filtering() ? ', on' : ''}" title="Filter">${I.filter}<span class="tool-l">Filter${filtering() ? ' on' : ''}</span></button>` : ''}
       <button type="button" class="ghost tool ${grid ? 'on' : ''}" data-a="grid" aria-label="${grid ? 'One at a time' : 'See them all'}" title="${grid ? 'One at a time' : 'See them all'}">${grid ? I.one : I.grid}</button>
       ${document.fullscreenEnabled ? `<button type="button" class="ghost tool" data-a="full" aria-label="Full screen" title="Full screen">${I.full}</button>` : ''}
-      <button type="button" class="ghost tool" data-a="options" aria-label="Options and shortcuts" title="Options and shortcuts">${I.gear}</button>`;
+      <button type="button" class="ghost tool" data-a="options" aria-label="Options and shortcuts" title="Options and shortcuts">${I.gear}</button>${ZB.tools || ''}`;
     if (grid || !$('.play')) return;
     $('#count').innerHTML = `${end ? '' : `${at + 1} of ${list.length}`}${filtering() ? `${end ? '' : ' · '}<button type="button" class="linkish" data-a="clear">filtered from ${itemsIn().length}, clear</button>` : ''}`;
     $('#day').textContent = x ? (x.day === F.today ? 'Today' : ZB.dayName(x.day)) : '';
@@ -220,8 +220,8 @@
   function finish() {
     const open = F.mode === 'open' && F.left === null, saved = view === 'saved', f = filtering(), p = profile();
     const others = f || saved ? [] : tabs().map(([v, l]) => [v, l, v === view ? 0 : unseenIn(v)]).filter(([, , n]) => n).slice(0, 5);
-    const title = saved ? (list.length ? 'That’s all your saved ones' : f ? 'Nothing matches the filter' : 'Nothing saved yet') : f && !list.length ? 'Nothing matches the filter' : !list.length ? (p ? `Nothing in ${esc(p.name)} right now` : 'Nothing here yet') : f ? 'That’s all that matches' : open ? 'You’re all caught up' : 'That’s everything for today';
-    const sub = f ? 'Change the filter to see more.' : saved ? (list.length ? '' : 'Double-tap a picture to keep it here.') : !list.length ? (p && P().profiles ? 'Check back later, or put more sources in it.' : 'Check back later.') : open ? 'No ads, no algorithm, no bottomless scroll.' : 'More tomorrow.';
+    const title = saved ? (list.length ? 'That’s all your saved ones' : f ? 'Nothing matches the filter' : 'Nothing saved yet') : f && !list.length ? 'Nothing matches the filter' : !list.length ? (ZB.busy?.() ? 'Getting your memes' : p ? `Nothing in ${esc(p.name)} right now` : 'Nothing here yet') : f ? 'That’s all that matches' : open ? 'You’re all caught up' : 'That’s everything for today';
+    const sub = f ? 'Change the filter to see more.' : saved ? (list.length ? '' : 'Double-tap a picture to keep it here.') : !list.length ? (ZB.busy?.() ? 'They show up here as they come in.' : p && P().profiles ? 'Check back later, or put more sources in it.' : 'Check back later.') : open ? 'No ads, no algorithm, no bottomless scroll.' : 'More tomorrow.';
     return `<div class="fin">${ZB.nothing}<h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}
       <div class="row">${f ? '<button type="button" class="go" data-a="clear">Clear the filter</button>' : ''}${list.length ? '<button type="button" data-a="top">Back to the first one</button>' : ''}${!saved && open ? '<button type="button" data-a="refresh">Look for new ones</button>' : ''}${p && !list.length && !f && P().profiles ? `<button type="button" data-a="editprof" data-v="${esc(p.id)}">Change this profile</button>` : ''}${saved && P().links && F.items.some(x => x.saved) ? `<a class="btn" href="${URL_}/saved.zip" download>Download them all</a>` : ''}</div>
       ${others.length ? `<div class="more-in"><p class="hint">Still new for you in</p><div class="chips">${others.map(([v, l, n]) => `<button type="button" class="chip" data-a="tab" data-v="${esc(v)}">${esc(l)} <span class="num dim">${n}</span></button>`).join('')}</div></div>` : ''}
@@ -270,7 +270,7 @@
   function profilesSheet() {
     if (!F.profiles.length) return editProfile();
     ZB.open(sheet, `${head('Profiles')}
-      <p class="hint">Each one follows its own sources. Swap with the tabs at the top, or with the number keys.</p>
+      <p class="hint">Each one follows its own sources. Swap with the tabs at the top${ZB.phone ? '' : ', or with the number keys'}.</p>
       <div class="plist">${F.profiles.map((p, i) => `<div class="row"><button type="button" class="grow" data-a="tab" data-v="p-${esc(p.id)}"><b>${esc(p.name)}</b><span class="hint num">${[p.src.length && ZB.plural(p.src.length, 'source'), p.sent && 'sent to you'].filter(Boolean).join(', ') || 'Empty'}</span></button>
         ${i ? `<button type="button" class="ghost" data-a="profup" data-v="${esc(p.id)}" data-to="${i - 1}" aria-label="Move ${esc(p.name)} up" title="Move up">${I.up}</button>` : ''}<button type="button" data-a="editprof" data-v="${esc(p.id)}" aria-label="Change ${esc(p.name)}">Change</button></div>`).join('')}</div>
       <label class="opt"><input type="checkbox" id="showall" ${P().all ? 'checked' : ''}><span>Show Everything too</span></label>
@@ -296,7 +296,7 @@
     ZB.open(sheet, `${head('Options on this device')}
       <div><h4>Theme</h4><div class="seg" role="group" aria-label="Theme">${[['auto', 'Match my device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button type="button" data-a="theme" data-v="${v}" aria-pressed="${th === v}">${l}</button>`).join('')}</div></div>
       <div><h4>TV mode</h4><div class="row"><button type="button" data-a="playpause">${playing ? I.pause + 'Stop' : I.play + 'Play by itself'}</button><label class="inline">Seconds each<input type="number" id="speed" inputmode="numeric" min="3" max="120" value="${sp}"></label></div></div>
-      <div><h4>Shortcuts</h4><dl class="keys"><dt>Swipe left or up, → ↓ Space</dt><dd>Next</dd><dt>Swipe right or down, ← ↑</dt><dd>Back</dd>${P().save ? '<dt>Double-tap, L</dt><dd>Save</dd>' : ''}<dt>Tap, Z</dt><dd>Zoom in, or pause a video</dd>${tabs().length > 1 ? `<dt>1 to ${Math.min(9, tabs().length)}</dt><dd>Swap profiles</dd>` : ''}<dt>G</dt><dd>See them all</dd><dt>P</dt><dd>TV mode</dd><dt>M</dt><dd>Sound on or off</dd>${P().filters ? '<dt>F</dt><dd>Live filter</dd>' : ''}${P().hide ? '<dt>H</dt><dd>Hide this one</dd>' : ''}</dl></div>`);
+      <div><h4>Shortcuts</h4><dl class="keys">${ZB.phone ? `<dt>Swipe left or up</dt><dd>Next</dd><dt>Swipe right or down</dt><dd>Back. On the first one, looks for new ones</dd><dt>Double-tap</dt><dd>Save</dd><dt>Tap</dt><dd>Zoom in, or pause a video</dd><dt>Turn it sideways</dt><dd>Bigger, with the words next to it</dd></dl></div>` : `<dt>Swipe left or up, → ↓ Space</dt><dd>Next</dd><dt>Swipe right or down, ← ↑</dt><dd>Back</dd>${P().save ? '<dt>Double-tap, L</dt><dd>Save</dd>' : ''}<dt>Tap, Z</dt><dd>Zoom in, or pause a video</dd>${tabs().length > 1 ? `<dt>1 to ${Math.min(9, tabs().length)}</dt><dd>Swap profiles</dd>` : ''}<dt>G</dt><dd>See them all</dd><dt>P</dt><dd>TV mode</dd><dt>M</dt><dd>Sound on or off</dd>${P().filters ? '<dt>F</dt><dd>Live filter</dd>' : ''}${P().hide ? '<dt>H</dt><dd>Hide this one</dd>' : ''}</dl></div>`}`);
   }
   // Fills the screen with one picture. Tall ones fit the width and scroll. Tap to go bigger or smaller.
   function zoom() {
@@ -333,7 +333,7 @@
   function go(d, whole) {
     const x = list[at];
     if (!whole && x && pic + d >= 0 && pic + d < x.media.length) return show(pic + d);
-    const to = at + d; if (to < 0 || to > list.length) { const s = $('#slide') || $('#deck .fin'); if (s) { s.classList.add('back'); s.style.transform = ''; } return; }
+    const to = at + d; if (to < 0) ZB.check?.(); if (to < 0 || to > list.length) { const s = $('#slide') || $('#deck .fin'); if (s) { s.classList.add('back'); s.style.transform = ''; } return; }
     const s = moving ? null : $('#slide') || $('#deck .fin');
     at = to; pic = 0;
     if (!s || still()) return draw();
@@ -398,6 +398,7 @@
   const H = {
     again: () => load(), prev: () => go(-1), next: () => go(1), heart: () => heart(), top: () => jump(0), pic: b => show(+b.dataset.v), jump: b => jump(+b.dataset.v),
     refresh: async () => {
+      if (ZB.check) return ZB.check();
       const had = new Set(F.items.map(x => x.id)); before = new Set(seen);
       if (await load(true) === false) return say('Can’t reach Zom’s Feed right now.');
       const n = itemsIn().filter(x => !had.has(x.id)).length; say(n ? `${n} new` : 'Nothing new yet');
@@ -490,5 +491,7 @@
   });
   addEventListener('pagehide', report);
   setInterval(() => { if (F && !document.hidden) load(true); }, 5 * 60e3);
+  // New ones came in while the feed is open (the phone app says so right away).
+  ZB.news = async () => { if (!F) return load(); F.tag = ''; await load(true); if (F && !F.closed && !list[at] && !grid) draw(); };
   pickView(); load();
 })();

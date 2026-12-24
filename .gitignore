@@ -1,6 +1,7 @@
 data/
 node_modules/
 *.tmp
+android/build/
 .DS_Store
 
 # Notes for Claude and local tools stay out of GitHub

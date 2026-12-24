@@ -4,7 +4,7 @@
 
 Follow memes and pictures from more than 30 services in one place, and give each person in the house their own feed, set up the way that suits them. Make profiles like *Cats* or *Work break* and swap between them. Feeds play like a swipe-and-play deck, one meme at a time, with videos and GIFs that play on their own.
 
-No ads, no algorithm, no sign-in. It runs on your own computer.
+No ads, no algorithm, no sign-in. It runs on your own computer, or [all by itself on an Android phone](#on-an-android-phone-without-a-computer).
 
 ![The feed on a phone: one meme at a time with profile tabs at the top, making a new profile, a tall comic opened up, and the grid](docs/feed.png)
 
@@ -142,6 +142,27 @@ Then press **Show a code for phones** on the People tab and point the phone's ca
 
 Phones only allow the Share button and keeping the screen on over https. If you have a certificate for this computer, add `--cert file --key file` and everything is served over https instead.
 
+## On an Android phone, without a computer
+
+The Android app is the whole thing on your phone: the same services, profiles, player and filters, made for one person. Nothing runs anywhere else and everything stays on the phone. It's under 200 KB, because it uses the browser engine Android already has.
+
+![The Android app: picking what you like on the first visit, a meme playing, the grid, and what you follow](docs/android.png)
+
+1. On your phone, open the [releases page](https://github.com/ZomBeatz/Zoms-Feed/releases) and download the file ending in `.apk`.
+2. Open it. Android asks if your browser may install apps. Allow it, then go back and press Install.
+3. Pick what you like and press **Start my feed**.
+
+It needs Android 10 or newer. Good to know:
+
+- It looks for new memes while it's open, never in the background. By itself it only does that on Wi-Fi. You can change that in Settings.
+- Share a picture, a video or a link from another app and pick Zom's Feed to add it to your feed.
+- Save to gallery and Share work like in any other app.
+- To bring your sources over from a computer, save a backup in Settings there and restore it on the phone. Your People, folders, feed bridges and the AI check stay on the computer.
+- Pictures use up to 500 MB, and the oldest go first. Saved ones stay.
+- Removing the app removes everything in it, so save a backup first if you want to keep your setup.
+
+[android/README.md](android/README.md) explains how it's put together and how to build it yourself.
+
 ## Keep it running
 
 Start it by itself whenever you log in, on Linux, macOS or Windows. Options for `npm start` go at the end:
@@ -237,6 +258,7 @@ The tests start the real app with a pretend feed bridge and a pretend AI server 
 - `server/store.mjs`: saving to disk
 - `server/demo.mjs`: the demo
 - `web/`: the manager and feed pages, styled with the ZomBeatz design system
+- `android/`: the Android app, which runs the files above on a phone
 
 To add a service, add an object with `match`, `profile` and `posts` to a file in `server/services/`. `server/services/collections.mjs` has the shortest examples.
 

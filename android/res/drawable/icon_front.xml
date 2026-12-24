@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing from web/icon.svg, sized to fit the round and square shapes phones cut icons into. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <group android:scaleX="0.72" android:scaleY="0.72" android:pivotX="512" android:pivotY="512">
+        <path android:strokeColor="#0a0c10" android:strokeWidth="64" android:strokeLineCap="round" android:pathData="M214 600A298 298 0 0 1 810 600" />
+        <path android:strokeColor="#ec6a3f" android:strokeWidth="30" android:strokeLineCap="round" android:pathData="M214 600A298 298 0 0 1 810 600" />
+        <path android:fillColor="#ec6a3f" android:pathData="M226 500h24a30 30 0 0 1 30 30v204a30 30 0 0 1 -30 30h-24a30 30 0 0 1 -30 -30v-204a30 30 0 0 1 30 -30z" />
+        <path android:fillColor="#0a0c10" android:pathData="M180 522h26a30 30 0 0 1 30 30v160a30 30 0 0 1 -30 30h-26a30 30 0 0 1 -30 -30v-160a30 30 0 0 1 30 -30z" />
+        <path android:fillColor="#ec6a3f" android:pathData="M774 500h24a30 30 0 0 1 30 30v204a30 30 0 0 1 -30 30h-24a30 30 0 0 1 -30 -30v-204a30 30 0 0 1 30 -30z" />
+        <path android:fillColor="#0a0c10" android:pathData="M818 522h26a30 30 0 0 1 30 30v160a30 30 0 0 1 -30 30h-26a30 30 0 0 1 -30 -30v-160a30 30 0 0 1 30 -30z" />
+        <group android:rotation="-9" android:pivotX="507" android:pivotY="521">
+            <path android:fillColor="#993aa0de" android:pathData="M402 408h210a30 30 0 0 1 30 30v166a30 30 0 0 1 -30 30h-210a30 30 0 0 1 -30 -30v-166a30 30 0 0 1 30 -30z" />
+        </group>
+        <path android:fillColor="#3a98d8" android:pathData="M364 452h296a34 34 0 0 1 34 34v202a34 34 0 0 1 -34 34h-296a34 34 0 0 1 -34 -34v-202a34 34 0 0 1 34 -34z" />
+        <path android:fillColor="#ffffff" android:pathData="M512 670c-62-40-86-68-86-98a40 40 0 0 1 86-16a40 40 0 0 1 86 16c0 30-24 58-86 98z" />
+    </group>
+</vector>

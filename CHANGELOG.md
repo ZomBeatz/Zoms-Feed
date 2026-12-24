@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 (2026-12-23)
+
+- An Android app that needs no computer. It runs all of Zom's Feed on the phone and keeps everything there: every service, profiles, the player, the filter, saving and rules. It's under 200 KB and needs Android 10 or newer.
+- In the app: share memes to other apps, save them to your gallery, and share pictures, videos or links from other apps to your feed.
+- In the app: if you lose your connection or switch away in the middle of a check, it picks up where it was.
+- Backups made on a computer can be restored in the app, and the other way around.
+
 ## 0.5.0 (2026-12-23)
 
 - TV mode fills the whole screen. The menus slip away after a few seconds, words are big enough to read from the couch, and tall comics slide past by themselves with enough time to read them.

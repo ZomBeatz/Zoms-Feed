@@ -3,6 +3,7 @@ data
 node_modules
 test
 docs
+android
 *.md
 *.tmp
 .env

@@ -1,6 +1,6 @@
 {
   "name": "zoms-feed",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Zom's Feed by ZomBeatz Media: a meme and picture feed you curate yourself from public posts on Bluesky, Lemmy, the fediverse, Pinterest, Tumblr, comics and more. Runs on your own computer, read-only, no sign-in.",
   "private": true,
   "type": "module",
@@ -11,7 +11,8 @@
     "start": "node server/index.mjs",
     "demo": "node server/index.mjs --demo",
     "autostart": "node server/autostart.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "android": "node android/build.mjs"
   },
   "license": "MIT",
   "author": "ZomBeatz Media <info@zombeatzmedia.com>",

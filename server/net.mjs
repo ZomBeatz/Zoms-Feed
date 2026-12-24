@@ -12,7 +12,7 @@ import net from 'node:net';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 const UA = `zoms-feed/${VERSION} (personal read-only meme reader)`;
 
 const closed = new net.BlockList();
@@ -31,7 +31,7 @@ function lookup(host, opts, cb) {
   dns.lookup(host, { ...opts, all: true }, (err, list) => {
     if (err) return cb(err);
     const ok = list.filter(a => isPublicIP(a.address));
-    if (!ok.length) return cb(Object.assign(new Error('That address is on a private network, so Zom’s Feed won’t open it.'), { code: 'EPRIVATE' }));
+    if (!ok.length) return cb(Object.assign(new Error(PRIVATE), { code: 'EPRIVATE' }));
     opts.all ? cb(null, ok) : cb(null, ok[0].address, ok[0].family);
   });
 }
@@ -47,18 +47,27 @@ export function trust(urls = []) {
 }
 export const isTrusted = url => { try { return trusted.has(new URL(url).origin); } catch { return false; } };
 
-// Tests swap this out so the whole app can be checked without going online.
+// Tests swap this out so the whole app can be checked without going online. The phone app swaps it for
+// its own downloader, which follows the same rules (android/src). `why` is one of the troubles below.
 let transport = null;
 export function setTransport(fn) { transport = fn; }
 async function pretend(u, opts) {
   const r = await transport(u.href, opts);
-  if (!r) throw userError('Couldn’t find that site. Check the address.', { net: true });
-  if (r.status && r.status !== 200) throw userError(answer(r.status), { status: r.status });
+  if (!r) throw trouble('lost');
+  if (r.why) throw trouble(r.why);
+  if (r.status && r.status !== 200) throw userError(answer(r.status), { status: r.status, retryAfter: r.retryAfter || 0 });
+  if (r.big) return null;
   const buf = Buffer.isBuffer(r.body) ? r.body : Buffer.from(typeof r.body === 'string' ? r.body : JSON.stringify(r.body));
-  return buf.length > opts.max ? null : { buf, type: r.type || '', charset: '', url: u.href };
+  return buf.length > opts.max ? null : { buf, type: r.type || '', charset: r.charset || '', url: r.url || u.href };
 }
 
-const SLOW = 'That site took too long to answer.';
+const SLOW = 'That site took too long to answer.', PRIVATE = 'That address is on a private network, so Zom’s Feed won’t open it.';
+const TROUBLES = {
+  slow: [SLOW], private: [PRIVATE], loop: ['That site sent Zom’s Feed around in circles.'], where: ['That site sent Zom’s Feed to an address that doesn’t work.'], plain: ['Only https addresses are allowed.'],
+  lost: ['Couldn’t find that site. Check the address.', true], broke: ['The download broke off. Zom’s Feed will try again.', true], down: ['Couldn’t reach that site. It may be down.', true],
+  cert: ['That site’s security certificate isn’t valid, so Zom’s Feed won’t open it.'],
+};
+const trouble = k => { const [msg, net] = TROUBLES[k] || TROUBLES.down; return userError(msg, net ? { net } : {}); };
 const answer = code => code === 404 || code === 410 ? 'Nothing found at that address.'
   : code === 401 || code === 403 || code === 422 ? 'That site only shows this to people who are signed in.'
   : code === 429 ? 'That site is getting too many requests. Zom’s Feed will try again later.'
@@ -72,17 +81,17 @@ export function get(url, { max = 3e6, accept = '*/*', hops = 4, timeout = 20000,
     let u;
     try { u = new URL(url); } catch { return reject(userError('That isn’t a web address.')); }
     const mine = trusted.has(u.origin);
-    if (u.protocol !== 'https:' && !(mine && u.protocol === 'http:')) return reject(userError('Only https addresses are allowed.'));
+    if (u.protocol !== 'https:' && !(mine && u.protocol === 'http:')) return reject(trouble('plain'));
     if (u.username || u.password) return reject(userError('Addresses with a name or password in them aren’t allowed.'));
     const ip = u.hostname.replace(/^\[|\]$/g, '');
-    if (!mine && net.isIP(ip) && !isPublicIP(ip)) return reject(userError('That address is on a private network, so Zom’s Feed won’t open it.'));
-    if (transport) return void pretend(u, { max, accept }).then(resolve, reject);
+    if (!mine && net.isIP(ip) && !isPublicIP(ip)) return reject(trouble('private'));
+    if (transport) return void pretend(u, { max, accept, deadline }).then(resolve, reject);
     const req = (u.protocol === 'http:' ? http : https).get(u, { ...(!mine && { lookup }), headers: { 'User-Agent': UA, Accept: accept, 'Accept-Encoding': 'gzip, deflate, br' }, timeout }, res => {
       const { statusCode: code, headers: h } = res;
       if (code >= 300 && code < 400 && h.location) {
         res.resume();
-        if (hops <= 0) return reject(userError('That site sent Zom’s Feed around in circles.'));
-        let next; try { next = new URL(h.location, u).href; } catch { return reject(userError('That site sent Zom’s Feed to an address that doesn’t work.')); }
+        if (hops <= 0) return reject(trouble('loop'));
+        let next; try { next = new URL(h.location, u).href; } catch { return reject(trouble('where')); }
         return resolve(get(next, { max, accept, hops: hops - 1, timeout, deadline }));
       }
       if (code !== 200) { res.resume(); return reject(userError(answer(code), { status: code, retryAfter: +h['retry-after'] || 0 })); }
@@ -94,15 +103,15 @@ export function get(url, { max = 3e6, accept = '*/*', hops = 4, timeout = 20000,
         for await (const c of from) { size += c.length; if (size > max) { big = true; return; } parts.push(c); }
       }, e => {
         if (big) { res.destroy(); return resolve(null); }
-        if (e) return reject(e.user ? e : userError('The download broke off. Zom’s Feed will try again.', { net: true }));
+        if (e) return reject(e.user ? e : trouble('broke'));
         resolve({ buf: Buffer.concat(parts), type: (h['content-type'] || '').split(';')[0].trim().toLowerCase(), charset: (String(h['content-type']).match(/charset=["']?([\w-]+)/i) || [])[1] || '', url: u.href });
       });
     });
     // No single request, slow trickle or not, may take longer than its deadline.
     stop = setTimeout(() => req.destroy(userError(SLOW)), Math.max(1, deadline - Date.now()));
     req.on('timeout', () => req.destroy(userError(SLOW)));
-    req.on('error', e => reject(e.user ? e : e.code === 'EPRIVATE' ? userError(e.message) : e.code === 'ENOTFOUND' ? userError('Couldn’t find that site. Check the address.', { net: true })
-      : /CERT|SELF_SIGNED|TLS|SSL/.test(e.code || '') ? userError('That site’s security certificate isn’t valid, so Zom’s Feed won’t open it.') : userError('Couldn’t reach that site. It may be down.', { net: true })));
+    req.on('error', e => reject(e.user ? e : e.code === 'EPRIVATE' ? userError(e.message) : e.code === 'ENOTFOUND' ? trouble('lost')
+      : /CERT|SELF_SIGNED|TLS|SSL/.test(e.code || '') ? trouble('cert') : trouble('down')));
   });
 }
 // Sends JSON to a server you added yourself (your own AI server). Never used for anything else.
