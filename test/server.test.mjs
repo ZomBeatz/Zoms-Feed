@@ -3,6 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
+import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -96,4 +97,13 @@ test('a PIN locks managing, not feeds, and guessing gets slow', async () => {
   for (let i = 0; i < 5; i++) await ask('POST', '/api/unlock', { body: { pin: '0000' } });
   assert.equal((await ask('POST', '/api/unlock', { body: { pin } })).status, 429, 'even the right one has to wait now');
   await ask('POST', '/api/lock', { body: {}, ...mine }); assert.equal((await ask('GET', '/api/state', mine)).status, 401);
+});
+
+test('feeds are sent small, and an unchanged one is a single line', async () => {
+  const api = feedPath.replace('/f/', '/api/feed/'), plain = await ask('GET', api), small = await ask('GET', api, { headers: { 'Accept-Encoding': 'gzip, br' } });
+  assert.equal(plain.headers['content-encoding'], undefined); assert.equal(small.headers['content-encoding'], 'gzip');
+  assert.deepEqual(JSON.parse(zlib.gunzipSync(small.buf)), plain.json); assert.ok(small.buf.length < plain.buf.length / 2);
+  assert.deepEqual((await ask('GET', api + '?have=' + plain.json.tag)).json, { same: true });
+  const id = plain.json.items[0].id; await ask('POST', api + '/heart', { body: { id, on: !plain.json.items[0].saved } });
+  const after = (await ask('GET', api + '?have=' + plain.json.tag)).json; assert.notEqual(after.tag, plain.json.tag); assert.equal(after.items.find(x => x.id === id).saved, !plain.json.items[0].saved);
 });

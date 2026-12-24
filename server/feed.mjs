@@ -104,7 +104,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     let v = { safe: true };
     // One picture at a time, so a small home server isn't swamped.
     for (const m of pics) {
-      const run = aiLine.then(() => AI.check(cfg, store.readImage(m.file))).then(r => { c.aiError = ''; return r; }, e => { c.aiError = e.message; return null; });
+      const run = aiLine.then(async () => { if (await AI.blind(cfg)) throw new Error(`${cfg.model} can’t see pictures. Pick another model in Settings.`); return AI.check(cfg, store.readImage(m.file)); }).then(r => { c.aiError = ''; return r; }, e => { c.aiError = e.message; return null; });
       aiLine = run; v = await run; D.settings.aiChecked++; if (!v?.safe) break;
     }
     t.ai = !v || (v.safe && pics.length < t.media.length) ? 'unchecked' : v.safe ? 'safe' : 'unsafe';
@@ -153,19 +153,24 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
         t.media = got.filter(g => g?.file); t.gone = got.every(g => g?.skip);
       });
       const prints = D.prints, tries = {};
+      const removed = () => !D.creators.some(y => y.id === c.id);                           // while it was being read
       const known = m => files.has(m.hash) || (m.print && prints.some(p => same(p, m)));
       for (const t of want) {
         const { p, media = [], repeat, gone } = t;
         const unused = () => media.forEach(m => { if (!D.posts.some(y => y.imgs.some(j => j.file === m.file))) store.removeImage(m.file); });
+        if (removed()) { unused(); continue; }
         if (repeat) { S.repeats++; handled(p); continue; }
         if (!media.length) { const k = (c.tries[p.key] || 0) + 1; if (gone || k >= TRIES) handled(p); else tries[p.key] = k; continue; }
         const again = S.dedupe && media.every(known);
         for (const m of media) { files.add(m.hash); files.add(m.link); D.seenFiles.push(m.hash, m.link); if (m.print && !again) prints.push({ w: m.w, h: m.h, print: m.print }); }
-        if (!again) await aiCheck(c, t);
+        if (!again) { await aiCheck(c, t); if (removed()) { unused(); continue; } }
         handled(p);
         if (again) { S.repeats++; unused(); continue; }                                     // the same meme, posted somewhere else
-        const at = now(), { flag, ok, wait } = t, x = { id: store.id(), key: p.key, creator: c.id, who: c.name, author: p.author || '', text: p.text || '', link: p.link || '', labels: p.labels || [], nsfw: !!p.nsfw, score: p.score || 0, imgs: media.map(({ link, print, ...m }) => m), at: p.at || at, got: at, decided: 0, flag, ai: t.ai || '', ok: [], okAt: {}, wait, shown: {}, saved: {}, hidden: {}, seen: {}, from: {} };
-        give(x, ok, at); D.posts.push(x); added++; if (progress) progress.added++;
+        // Checking can take minutes. If someone was removed or switched to Curated meanwhile, that counts.
+        const still = route(c, t.flag, p.nsfw), ok = still.ok.filter(id => !t.wait.includes(id) && !unsure(t, id)), wait = [...still.ok.filter(id => !ok.includes(id)), ...still.wait];
+        if (!ok.length && !wait.length) { unused(); continue; }
+        const at = now(), { flag } = t, x = { id: store.id(), key: p.key, creator: c.id, who: c.name, author: p.author || '', text: p.text || '', link: p.link || '', labels: p.labels || [], nsfw: !!p.nsfw, score: p.score || 0, imgs: media.map(({ link, print, ...m }) => m), at: p.at || at, got: at, decided: 0, flag, ai: t.ai || '', ok: [], okAt: {}, wait, shown: {}, saved: {}, hidden: {}, seen: {}, from: {} };
+        give(x, ok, at); D.posts.push(x); added++; c.last = at; if (progress) progress.added++;
       }
       c.tries = tries; c.error = ''; c.fails = 0; c.next = 0;
     } catch (e) {
@@ -206,16 +211,16 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
   // A profile is a smaller feed inside someone's feed: a name and the sources in it, like "Cats" or
   // "Work break". It only ever shows posts they already get, so it can't be used to skip a review.
   const gets = p => D.creators.filter(c => c.people.includes(p.id) && !p.muted.includes(c.id));
-  const profilesOf = (p, have = gets(p)) => p.profiles.map(q => ({ id: q.id, name: q.name, src: q.src.filter(id => have.some(c => c.id === id)), sent: q.sent }));
+  const profilesOf = (p, have = gets(p)) => p.profiles.map(q => ({ id: q.id, name: q.name, src: q.src.filter(id => have.some(c => c.id === id)), sent: q.sent, order: q.order }));
   const inProfile = (q, x, p) => q.src.includes(x.creator) || (q.sent && (!x.creator || !!x.from[p.id]));
-  function saveProfile(p, { id, name, src, sent }, allowed) {
+  function saveProfile(p, { id, name, src, sent, order }, allowed) {
     const old = id ? p.profiles.find(q => q.id === String(id)) || fail('That profile was removed.', 404) : null;
     if (!old && p.profiles.length >= MOST_PROFILES) fail(`That’s ${MOST_PROFILES} profiles already. Remove one first.`);
     name = String(name ?? old?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 24); if (!name) fail('Give the profile a name.');
     if (p.profiles.some(q => q !== old && q.name.toLowerCase() === name.toLowerCase())) fail(`There’s already a profile called ${name}.`);
     // What it had that isn't on offer right now, like a source they hid, stays for when it's back.
     const list = src === undefined ? old?.src || [] : uniq([...[].concat(src).map(String).filter(c => allowed.has(c)), ...(old?.src || []).filter(c => !allowed.has(c) && D.creators.some(y => y.id === c))]);
-    const q = { id: old?.id || store.id(), name, src: list, sent: sent === undefined ? !!old?.sent : !!sent };
+    const q = { id: old?.id || store.id(), name, src: list, sent: sent === undefined ? !!old?.sent : !!sent, order: order === undefined ? old?.order || '' : ORDERS.includes(order) ? order : '' };
     if (!q.src.length && !q.sent) fail('Pick at least one source.');
     old ? Object.assign(old, q) : p.profiles.push(q);
     return q;
@@ -256,7 +261,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
   }
   const mediaOut = (x, all = true) => x.imgs.filter(i => all || i.kind !== 'video').map(i => ({ src: '/img/' + i.file, kind: i.kind || 'image', w: i.w, h: i.h, loop: i.loop, alt: i.alt || 'Picture from ' + x.who }));
   const shape = ({ x, day }, p) => ({
-    id: x.id, day, at: when(x, p), posted: x.at, saved: !!x.saved[p.id], savedAt: +x.saved[p.id] || 0, seen: !!x.seen[p.id], score: x.score || 0, nsfw: !!x.nsfw, from: x.from[p.id] || '',
+    id: x.id, day, at: when(x, p), posted: x.at, saved: !!x.saved[p.id], savedAt: +x.saved[p.id] || 0, seen: !!x.seen[p.id], score: x.score || 0, nsfw: !!x.nsfw, from: x.from[p.id] || '', note: x.notes?.[p.id] || '',
     who: p.prefs.source ? x.who : '', author: p.prefs.source ? x.author : '', text: p.prefs.captions ? tidyText(x.text) : '',
     link: p.prefs.links ? x.link : '', src: x.creator, kind: x.imgs.some(i => i.kind === 'video') ? 'video' : x.imgs.some(i => /\.gif$/.test(i.file)) ? 'gif' : 'image', media: mediaOut(x, p.prefs.videos),
   });
@@ -299,6 +304,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       if (x.ok.includes(to.id)) return { already: true, name: to.name };
       if (x.wait.includes(to.id) && x.from[to.id]) return { already: true, waiting: true, name: to.name };
       x.from[to.id] = p.name;
+      const note = String(b.note || '').replace(/\s+/g, ' ').trim().slice(0, 100); if (note) (x.notes ||= {})[to.id] = note;
       // A curated feed stays curated: what others send there waits for your OK too.
       const held = to.mode === 'curated' || (x.nsfw && !to.prefs.adult);
       if (held) { x.wait = uniq([...x.wait, to.id]); x.got = Math.max(x.got, now() - DAY); } else give(x, [to.id]);
@@ -358,7 +364,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       }),
       creators: D.creators.map(({ tries, ...c }) => ({ ...c, ...(stats[c.id] || { shared: 0, hearts: 0, hides: 0 }), waiting: waits[c.id] || 0, sorts: traits(c).sorts, likes: !!traits(c).likes })),
       waits, waiting, matching: list.length,
-      pending: list.slice(0, 60).map(x => ({ id: x.id, src: x.creator, who: x.who, author: x.author, text: tidyText(x.text), flag: x.flag, link: x.link, wait: x.wait, from: x.from, score: x.score, ai: x.ai || '', media: mediaOut(x) })),
+      pending: list.slice(0, 60).map(x => ({ id: x.id, src: x.creator, who: x.who, author: x.author, text: tidyText(x.text), flag: x.flag, link: x.link, wait: x.wait, from: x.from, notes: x.notes || {}, score: x.score, ai: x.ai || '', media: mediaOut(x) })),
       asks: D.asks.map(a => ({ ...a, name: D.people.find(p => p.id === a.person)?.name || 'Someone' })),
       kinds: source.KINDS || {}, help: source.HELP || [], topics: source.TOPICS || {}, suggested: source.SUGGESTED || [],
     };
@@ -506,7 +512,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       const p = person(String(id));
       D.people = D.people.filter(x => x !== p);
       D.creators.forEach(c => { c.people = c.people.filter(k => k !== p.id); });
-      D.posts.forEach(x => { x.ok = x.ok.filter(k => k !== p.id); x.wait = x.wait.filter(k => k !== p.id); for (const k of ['okAt', 'saved', 'shown', 'hidden', 'seen', 'from']) delete x[k][p.id]; });
+      D.posts.forEach(x => { x.ok = x.ok.filter(k => k !== p.id); x.wait = x.wait.filter(k => k !== p.id); for (const k of ['okAt', 'saved', 'shown', 'hidden', 'seen', 'from', 'notes']) delete x[k]?.[p.id]; });
       D.asks = D.asks.filter(a => a.person !== p.id);
     },
     ask_del({ id }) { D.asks = D.asks.filter(a => a.id !== String(id)); },
@@ -537,8 +543,9 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       if (!cfg.url) fail('Add your AI server’s address first, like http://192.168.1.20:11434');
       source.trust?.([...D.settings.bridges, D.settings.ai.url, cfg.url].filter(Boolean));
       try {
-        const have = await AI.models(cfg).catch(e => fail(e.message)), found = have.some(n => n === cfg.model || n.split(':')[0] === cfg.model.split(':')[0]);
-        return { models: have, found, message: found ? `It works. ${cfg.model} is ready.` : have.length ? `The server answered, but it doesn’t have ${cfg.model}. It has: ${have.slice(0, 8).join(', ')}.` : `The server answered, but it has no models yet. On that computer, run: ollama pull ${cfg.model}` };
+        const have = await AI.models(cfg).catch(e => fail(e.message)), it = AI.pick(have, cfg.model), eyes = have.filter(m => m.sees !== false).map(m => m.name);
+        const instead = eyes.length ? `Try one of these: ${eyes.slice(0, 8).join(', ')}.` : 'On that computer, run: ollama pull llava';
+        return { models: eyes, found: !!it && it.sees !== false, message: !it ? `The server answered, but it doesn’t have ${cfg.model}. ${instead}` : it.sees === false ? `${cfg.model} can only read text, so it can’t check pictures. ${instead}` : `It works. ${cfg.model} is ready.` };
       } finally { applyTrust(); }
     },
     // A backup holds the setup (people, their links, sources and rules), not the pictures.
@@ -622,10 +629,11 @@ function migrate(D) {
   try { D.settings.bridges = cleanBridges(D.settings.bridges || []); } catch { D.settings.bridges = []; }
   try { D.settings.ai = cleanAI({ ...DEFAULT_SETTINGS.ai, ...(D.settings.ai || {}) }); } catch { D.settings.ai = { ...DEFAULT_SETTINGS.ai }; }
   D.seenKeys ||= []; D.seenFiles ||= []; D.prints ||= []; delete D.seen;
-  for (const c of D.creators) { if (!c.type) { c.type = 'bluesky'; c.ref = c.did || c.handle; } c.sort ||= 'hot'; c.minScore ||= 0; c.perCheck ||= 0; c.warn ||= ''; c.tries ||= {}; c.fails ||= 0; c.next ||= 0; delete c.newest; }
+  const latest = {}; for (const x of D.posts) latest[x.creator] = Math.max(latest[x.creator] || 0, x.got || 0);
+  for (const c of D.creators) { if (!c.type) { c.type = 'bluesky'; c.ref = c.did || c.handle; } c.sort ||= 'hot'; c.minScore ||= 0; c.perCheck ||= 0; c.warn ||= ''; c.tries ||= {}; c.fails ||= 0; c.next ||= 0; c.last ||= latest[c.id] || 0; delete c.newest; }
   for (const p of D.people) {
     p.prefs = fillPrefs(p.prefs); p.muted ||= [];
-    p.profiles = (Array.isArray(p.profiles) ? p.profiles : []).filter(q => q?.id && q.name).slice(0, MOST_PROFILES).map(q => ({ id: String(q.id), name: String(q.name).trim().slice(0, 24) || 'Profile', src: uniq((Array.isArray(q.src) ? q.src : []).map(String)).filter(id => D.creators.some(c => c.id === id)), sent: !!q.sent }));
+    p.profiles = (Array.isArray(p.profiles) ? p.profiles : []).filter(q => q?.id && q.name).slice(0, MOST_PROFILES).map(q => ({ id: String(q.id), name: String(q.name).trim().slice(0, 24) || 'Profile', src: uniq((Array.isArray(q.src) ? q.src : []).map(String)).filter(id => D.creators.some(c => c.id === id)), sent: !!q.sent, order: ORDERS.includes(q.order) ? q.order : '' }));
     if (!p.profiles.length) p.prefs.all = true;
   }
   for (const x of D.posts) { for (const k of ['okAt', 'hidden', 'seen', 'from', 'shown', 'saved']) x[k] ||= {}; x.imgs.forEach(i => { i.kind ||= 'image'; }); x.nsfw ??= !!x.labels?.length; x.score ||= 0; x.author ||= ''; }

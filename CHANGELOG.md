@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 (2026-12-23)
+
+- TV mode fills the whole screen. The menus slip away after a few seconds, words are big enough to read from the couch, and tall comics slide past by themselves with enough time to read them.
+- A phone on its side shows the meme much bigger, with the words and buttons next to it.
+- Add a short note when you send someone a meme. On a Curated feed, you see the note when you review it.
+- Each profile can have its own order, like newest first for comics and shuffle for cats.
+- The live filter finds every word you type, in any order, and looks in notes too.
+- AI check: it tells you when a model can't see pictures, suggests ones on your server that can, and never asks one that can't. Turning it on tests the connection right away.
+- Sources that have gone quiet show when their last new post came in.
+- Feeds download about five times smaller, and checking for new posts takes almost nothing when there are none.
+- Fixed: if you removed a source, or switched someone to Curated, while new posts were still coming in, those posts could follow the old rules.
+- Fixed: the AI check could read an answer like "not safe" as safe.
+- Fixed: a thin line of the next tab showed beside the + button on some phones.
+
 ## 0.4.0 (2026-12-22)
 
 - Profiles: give a feed smaller feeds inside it, each following its own sources, and swap between them with tabs or the number keys. Each one shows what's new and keeps your place. Make them right in the feed, for anyone from the People tab, or on your first visit from what you like.

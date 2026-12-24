@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { pipeline, Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -100,8 +101,13 @@ const HEAD = {
 function send(res, status, body, type = 'json', extra = {}) {
   if (res.destroyed) return;
   if (res.headersSent) return res.destroy();
-  res.writeHead(status, { ...HEAD, 'Content-Type': TYPES[type] || 'application/octet-stream', 'Cache-Control': 'no-store', ...extra });
-  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body), head = { ...HEAD, 'Content-Type': TYPES[type] || 'application/octet-stream', 'Cache-Control': 'no-store', ...extra };
+  // A full feed is mostly text and shrinks to about a fifth, which phones on weak Wi-Fi notice.
+  if (type === 'json' && data.length > 2000 && /\bgzip\b/.test(res.req.headers['accept-encoding'] || '')) return zlib.gzip(data, { level: 5 }, (err, small) => {
+    if (res.destroyed || res.headersSent) return;
+    res.writeHead(status, err ? head : { ...head, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }); res.end(err ? data : small);
+  });
+  res.writeHead(status, head); res.end(data);
 }
 // Sends a stream. If the file disappears halfway, or the browser has already moved on, only this
 // answer breaks off, not the whole app.
@@ -167,7 +173,11 @@ async function answer(req, res) {
 
   // One person's feed
   if ((m = p.match(/^\/api\/feed\/([\w-]{10,})(?:\/(heart|hide|ask|seen|send|profile|saved\.zip))?$/))) {
-    if (get && !m[2]) return send(res, 200, { ...feed.feed(m[1]), demo: DEMO, version: VERSION });
+    if (get && !m[2]) {
+      // Feeds left open look for news every few minutes. When there's none, the answer is one short line.
+      const data = JSON.stringify({ ...feed.feed(m[1]), demo: DEMO, version: VERSION }), tag = crypto.createHash('sha1').update(data).digest('base64url').slice(0, 16);
+      return send(res, 200, url.searchParams.get('have') === tag ? { same: true } : `{"tag":"${tag}",${data.slice(1)}`);
+    }
     if (get && m[2] === 'saved.zip') {
       const { name, files } = feed.savedFiles(m[1]); if (!files.length) stop('Nothing saved yet.', 404);
       res.writeHead(200, { ...HEAD, 'Content-Type': TYPES.zip, 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="zoms-feed-saved.zip"; filename*=UTF-8''${encodeURIComponent(`${name} saved memes.zip`)}` });

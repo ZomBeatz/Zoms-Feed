@@ -40,6 +40,8 @@
       (document.querySelector('dialog[open]') || document.body).append(t); t.select();
       let ok = false; try { ok = document.execCommand('copy'); } catch {} t.remove(); return ok;
     },
+    // How the memes in a profile are lined up.
+    ORDERS: [['', 'Same as the rest of the feed'], ['mix', 'Mixed, sources take turns'], ['newest', 'Newest first'], ['story', 'Oldest new one first'], ['top', 'Most liked first'], ['shuffle', 'Shuffle']],
     heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21C5 16 2 12.5 2 8.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 10 2.5C22 12.5 19 16 12 21z"/></svg>',
     nothing: '<svg viewBox="0 0 120 90" aria-hidden="true"><rect x="22" y="14" width="70" height="56" rx="8" fill="var(--zb-surface-3)" transform="rotate(-8 57 42)"/><rect x="28" y="22" width="70" height="56" rx="8" fill="var(--zb-surface-2)" stroke="var(--zb-border)"/><path d="M63 64c-9-6-13-10-13-14a5.5 5.5 0 0 1 13-2.5a5.5 5.5 0 0 1 13 2.5c0 4-4 8-13 14z" fill="var(--zb-muted)"/></svg>',
     playIcon: ic('<path d="M7 4l13 8-13 8z"/>'),

@@ -31,7 +31,7 @@
   // ---- getting the feed ----
   async function load(keepPlace) {
     let next;
-    try { next = await api(URL_); }
+    try { next = await api(URL_ + (F?.tag ? '?have=' + F.tag : '')); if (next.same) { if (keepPlace) return; next = F; } }
     catch (e) {
       if (keepPlace && F) { if (e.status === 410) { F = null; } else return false; } // a hiccup: keep showing what's here
       $('.tabs').innerHTML = $('#tools').innerHTML = frame.row = '';
@@ -42,7 +42,7 @@
     const first = !F, cur = list[at], kept = keepPlace ? passed() : []; F = next;
     for (const x of F.items) if (x.seen) seen.add(x.id); else if (seen.has(x.id)) { unsent.push(x.id); sending ||= setTimeout(report, 4000); } // seen here, but the server hasn't heard
     before ||= new Set(seen);
-    if (first) { const s = store('sound'); muted = !(s ?? P().sound); if (P().autoplay) { playing = true; keepAwake(); } }
+    if (first) { const s = store('sound'); muted = !(s ?? P().sound); if (P().autoplay) { playing = true; keepAwake(); awake(); } }
     if (!P().filters) filter = blank();
     if (!F.closed && settle() && keepPlace && !first) return enter(); // the profile you were in is gone
     if (first && !F.closed) { putHash(); trim(); }
@@ -101,7 +101,10 @@
     if (filter.kind === 'image' && x.kind !== 'image') return false;
     if (filter.kind === 'moving' && x.kind === 'image') return false;
     if (filter.unseen && before.has(x.id)) return false;
-    if (filter.q && !`${x.text} ${x.who} ${x.author} ${x.from} ${x.media.map(m => m.alt).join(' ')}`.toLowerCase().includes(filter.q.toLowerCase())) return false;
+    if (filter.q.trim()) { // every word has to be there, in any order
+      const all = `${x.text} ${x.who} ${x.author} ${x.from} ${x.note} ${x.media.map(m => m.alt).join(' ')}`.toLowerCase();
+      if (!filter.q.toLowerCase().trim().split(/\s+/).every(w => all.includes(w))) return false;
+    }
     return true;
   }
   const rand = id => { let h = Math.floor(seed * 1e9); for (const c of id + 'x') h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; return h; };
@@ -117,7 +120,7 @@
     const head = kept.map(id => by.get(id)).filter(Boolean), had = new Set(head), items = all.filter(x => !had.has(x));
     if (view === 'saved' && !filter.order) list = [...head, ...items.sort((a, b) => b.savedAt - a.savedAt)];
     // New ones first, then the ones from before, newest first.
-    else { const o = ORDER[filter.order || P().order] || ORDER.mix; list = [...head, ...o(items.filter(x => !before.has(x.id))), ...(filter.order ? o : ORDER.newest)(items.filter(x => before.has(x.id)))]; }
+    else { const o = ORDER[filter.order || profile()?.order || P().order] || ORDER.mix; list = [...head, ...o(items.filter(x => !before.has(x.id))), ...(filter.order ? o : ORDER.newest)(items.filter(x => before.has(x.id)))]; }
     at = Math.max(0, Math.min(at, list.length));
   }
 
@@ -166,26 +169,36 @@
       ${n > 1 ? `<span class="many num" id="many"></span><div class="dots" id="dots">${x.media.map((_, i) => `<button type="button" data-a="pic" data-v="${i}" aria-label="Picture ${i + 1} of ${n}"></button>`).join('')}</div>` : ''}
       ${hiddenNow(x) ? '<button type="button" class="veil" data-a="reveal"><b>Sensitive</b><span>Tap to show</span></button>' : ''}
       <div class="burst" aria-hidden="true">${ZB.heart}</div>
-      ${cap || x.who || x.from ? `<div class="slide-cap" id="cap">${x.from ? `<p class="from">Sent by ${esc(x.from)}</p>` : ''}${cap ? `<p class="words">${esc(x.text)}</p>` : ''}${x.who ? `<p class="hint">${esc(x.who)}${x.author && x.author !== x.who ? ' · ' + esc(x.author) : ''}</p>` : ''}</div>` : ''}</article>`;
+      ${cap || x.who || x.from ? `<div class="slide-cap" id="cap">${x.from ? `<p class="from">Sent by ${esc(x.from)}${x.note ? `: <span class="note">“${esc(x.note)}”</span>` : ''}</p>` : ''}${cap ? `<p class="words">${esc(x.text)}</p>` : ''}${x.who ? `<p class="hint">${esc(x.who)}${x.author && x.author !== x.who ? ' · ' + esc(x.author) : ''}</p>` : ''}</div>` : ''}</article>`;
   }
   // Shows one picture or video of the current post, and starts it.
   function show(i) {
     const x = list[at], box = $('#stage'); if (!x || !box) return;
     pic = Math.max(0, Math.min(i, x.media.length - 1)); const m = x.media[pic];
     clearTimeout(watchdog);
+    panning = 0;
     if (m.kind === 'video') {
       box.innerHTML = `<video src="${esc(m.src)}" ${playing ? '' : 'loop'} playsinline preload="auto" aria-label="${esc(m.alt || 'Video')}"></video><div class="scrub" id="scrub" aria-hidden="true"><span></span></div><span class="paused" hidden>${I.play}</span>`;
       const v = $('video', box); v.muted = muted; watch(v); if (!hiddenNow(x)) start(v);
     } else if (ZB.strip(m)) box.innerHTML = `<p class="wordy ${m.alt.length > 140 ? 'long' : ''}">${esc(m.alt)}</p>`;
     else {
       box.innerHTML = `<img src="${esc(m.src)}" alt="${esc(m.alt)}" ${m.w ? `width="${+m.w}" height="${+m.h}"` : ''} draggable="false">`;
-      const im = $('img', box), tall = () => { if (im.naturalHeight > im.naturalWidth * 2 && im.naturalHeight > box.clientHeight * 1.3 && !$('.tall', box)) box.insertAdjacentHTML('beforeend', `<button type="button" class="tall" data-a="zoom">${I.zoom}Tall one. Tap to read</button>`); };
+      const im = $('img', box), tall = () => { if (im.naturalHeight <= im.naturalWidth * 2 || im.naturalHeight <= box.clientHeight * 1.3) return; if (playing && !still()) pan(im, box); else if (!$('.tall', box)) box.insertAdjacentHTML('beforeend', `<button type="button" class="tall" data-a="zoom">${I.zoom}Tall one. Tap to read</button>`); };
+      if (playing) box.insertAdjacentHTML('beforeend', `<img class="backdrop" src="${esc(m.src)}" alt="">`);
       im.complete ? tall() : im.onload = tall;
       im.onerror = () => broken(box, 'This picture is missing.');
     }
     const dots = $('#dots'); if (dots) { [...dots.children].forEach((d, k) => d.setAttribute('aria-current', k === pic)); $('#many').textContent = `${pic + 1}/${x.media.length}`; }
     const prev = $('[data-a=prev]'); if (prev) prev.disabled = at === 0 && pic === 0;
     schedule();
+  }
+  // Nobody taps a TV to read a tall comic. In TV mode it fills the width and slides past, top to bottom.
+  let panning = 0;                     // seconds this one needs, when it's longer than usual
+  function pan(im, box) {
+    box.classList.add('pan'); const far = im.clientHeight - box.clientHeight; if (far < 20) return;
+    const secs = Math.min(90, speed() * far / box.clientHeight), rest = 1.5;
+    im.style.transition = `transform ${secs}s linear ${rest}s`; void im.offsetHeight; im.style.transform = `translateY(${-far}px)`;
+    panning = secs + rest * 2; schedule();
   }
   const broken = (box, why) => { box.innerHTML = `<div class="broken"><p>${why}</p></div>`; if (playing) { clearTimeout(timer); timer = setTimeout(step, 1500); } };
   function start(v) {
@@ -229,7 +242,7 @@
     const x = list[at], src = F.sources.find(s => s.id === x.src && x.src); if (!x) return;
     const out = P().links, sort = src && P().profiles && F.follows.some(c => c.id === src.id) ? F.profiles : [];
     ZB.open(sheet, `${head('This meme')}
-      ${F.friends.length ? `<div><h4>Send it to</h4><div class="chips">${F.friends.map(f => `<button type="button" class="chip" data-a="sendto" data-v="${esc(f.id)}">${esc(f.name)}</button>`).join('')}</div></div>` : ''}
+      ${F.friends.length ? `<div><h4>Send it to</h4><input id="note" class="note-in" maxlength="100" placeholder="Add a note, if you like" aria-label="A note to send with it" autocomplete="off"><div class="chips">${F.friends.map(f => `<button type="button" class="chip" data-a="sendto" data-v="${esc(f.id)}">${esc(f.name)}</button>`).join('')}</div></div>` : ''}
       ${sort.length ? `<div><h4>Profiles with ${esc(src.name)}</h4><div class="chips">${sort.map(p => `<button type="button" class="chip" data-a="putin" data-v="${esc(p.id)}" data-src="${esc(src.id)}" aria-pressed="${p.src.includes(src.id)}">${esc(p.name)}</button>`).join('')}</div></div>` : ''}
       ${P().hide ? `<button type="button" data-a="hide">Hide this one</button>${src ? `<button type="button" data-a="mutesrc">Hide everything from ${esc(src.name)}</button>` : ''}` : ''}
       ${ZB.strip(x.media[pic]) ? '' : `<button type="button" data-a="zoom">${x.media[pic]?.kind === 'video' ? 'Back to the start' : 'Zoom in'}</button>`}
@@ -270,6 +283,7 @@
       <form id="prof" class="stackv"><label>Name<input name="name" maxlength="24" value="${esc(p?.name || '')}" placeholder="Cats" autocomplete="off" required></label>
         <div><h4>What’s in it</h4><div class="chips">${[...F.follows].sort((a, b) => a.name.localeCompare(b.name)).map(c => `<button type="button" class="chip" data-a="profsrc" data-v="${esc(c.id)}" aria-pressed="${draft.src.has(c.id)}" title="${esc(c.kind)}">${esc(c.name)}</button>`).join('')}</div></div>
         <label class="opt"><input type="checkbox" name="sent" ${p?.sent ? 'checked' : ''}><span>What people send me</span></label>
+        <label>Order<select name="order">${ZB.ORDERS.map(([v, l]) => `<option value="${v}" ${(p?.order || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <div class="row"><button class="go">${p ? 'Save' : 'Make profile'}</button><span class="grow"></span>${p ? '<button type="button" class="ghost bad" data-a="delprof">Delete</button>' : ''}</div></form>`);
     if (!p) $('#prof input').focus();
   }
@@ -303,17 +317,16 @@
     if (at < list.length - 1) return go(1);
     before = new Set(seen); at = 0; pic = 0; load(); // around again, with anything new first
   }
-  function schedule() {
+  function schedule(secs = panning || speed()) {
     clearTimeout(timer); const t = $('#tick'), m = list[at]?.media[pic]; if (!playing || !m) return;
     if (m.kind === 'video') { if (t) t.parentElement.hidden = true; return; }
-    const secs = speed();
     if (t) { t.parentElement.hidden = false; t.style.transition = 'none'; t.style.width = '0'; void t.offsetWidth; t.style.transition = `width ${secs}s linear`; t.style.width = '100%'; }
-    timer = setTimeout(() => sheet.open || reader.open ? schedule() : step(), secs * 1000);
+    timer = setTimeout(() => sheet.open || reader.open ? schedule(3) : step(), secs * 1000);
   }
   function stopTV() { clearTimeout(timer); clearTimeout(watchdog); }
   // Asks the device to keep its screen on. Browsers only allow this on https and on this computer.
   async function keepAwake() { try { if (playing && !document.hidden && (!wake || wake.released)) wake = await navigator.wakeLock?.request('screen'); else if (!playing) { await wake?.release(); wake = null; } } catch {} }
-  function setPlaying(on) { playing = on; stopTV(); keepAwake(); if (on) grid = false; draw(); }
+  function setPlaying(on) { playing = on; stopTV(); keepAwake(); if (on) grid = false; awake(); draw(); }
 
   // ---- moving ----
   function jump(i) { grid = false; at = i; pic = 0; draw(); }
@@ -338,7 +351,7 @@
     const x = list[at]; if (!x || !P().hide) return;
     ZB.close(sheet);
     try {
-      await api(URL_ + '/hide', { id: x.id, source });
+      await api(URL_ + '/hide', { id: x.id, source }); F.tag = '';
       const name = F.sources.find(s => s.id === x.src)?.name;
       F.items = F.items.filter(i => i.id !== x.id && !(source && i.src === x.src && !i.saved)); pic = 0; build(list.slice(0, at).map(i => i.id)); draw();
       say(source ? `Hidden. Nothing more from ${name}.` : 'Hidden', async () => { await api(URL_ + '/hide', { id: x.id, source, undo: true }).catch(() => {}); await load(true); const i = list.findIndex(y => y.id === x.id); if (i >= 0) jump(i); });
@@ -418,7 +431,7 @@
     sound: () => { muted = !muted; store('sound', !muted); const v = $('#stage video'); if (v) { v.muted = muted; if (!muted) start(v); } frame(); },
     full: () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {}); },
     copylink: async () => { say(await ZB.copy(list[at].link) ? 'Copied' : 'Couldn’t copy it here. Use Open the original.'); },
-    sendto: async b => { try { const r = await api(URL_ + '/send', { id: list[at].id, to: b.dataset.v }); b.disabled = true; const to = r.name === 'You' ? 'them' : r.name; say(r.already ? (r.waiting ? `Already sent to ${to}` : `${r.name === 'You' ? 'They' : r.name} already ha${r.name === 'You' ? 've' : 's'} this one`) : r.waiting ? `Sent to ${to}. It needs an OK first.` : `Sent to ${to}`); } catch (e) { say(e.message); } },
+    sendto: async b => { try { const r = await api(URL_ + '/send', { id: list[at].id, to: b.dataset.v, note: $('#note')?.value }); b.disabled = true; const to = r.name === 'You' ? 'them' : r.name; say(r.already ? (r.waiting ? `Already sent to ${to}` : `${r.name === 'You' ? 'They' : r.name} already ha${r.name === 'You' ? 've' : 's'} this one`) : r.waiting ? `Sent to ${to}. It needs an OK first.` : `Sent to ${to}`); } catch (e) { say(e.message); } },
   };
   document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) H[b.dataset.a]?.(b, e); });
   document.addEventListener('input', e => {
@@ -451,7 +464,7 @@
     e.preventDefault();
     if (e.target.id === 'prof') {
       const d = new FormData(e.target), was = draft.id, go = e.target.querySelector('.go'); go.disabled = true;
-      const r = await setProfile({ id: draft.id, name: d.get('name'), src: [...draft.src], sent: d.has('sent') }); go.disabled = false; if (!r) return;
+      const r = await setProfile({ id: draft.id, name: d.get('name'), src: [...draft.src], sent: d.has('sent'), order: d.get('order') }); go.disabled = false; if (!r) return;
       if (!was) filter = blank(), store('filter', filter);
       addEventListener('popstate', () => { swap('p-' + r.id); if (!was) say(`${r.name} is ready. Swap back any time with the tabs.`); }, { once: true });
       return ZB.close(sheet);
@@ -461,8 +474,12 @@
   });
   addEventListener('hashchange', () => swap(location.hash.slice(1) || 'new'));
   // In full screen the buttons get out of the way until you move.
-  let idle; const awake = () => { document.body.classList.remove('idle'); clearTimeout(idle); idle = setTimeout(() => { if (document.fullscreenElement) document.body.classList.add('idle'); }, 3000); };
-  document.addEventListener('pointermove', awake); document.addEventListener('keydown', awake);
+  // TV mode does the same without full screen, since many TV browsers don't have it.
+  let idle; function awake() {
+    const c = document.body.classList; c.remove('idle'); c.toggle('tv', playing); clearTimeout(idle);
+    idle = setTimeout(() => { if (sheet.open || reader.open || document.activeElement?.matches('input')) return awake(); if (document.fullscreenElement || (playing && F && !F.closed)) c.add('idle'); }, 3000);
+  }
+  for (const e of ['pointermove', 'pointerdown', 'keydown']) document.addEventListener(e, awake);
   document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('immersive', !!document.fullscreenElement); awake(); });
   document.addEventListener('visibilitychange', () => {
     const v = $('#stage video');

@@ -381,9 +381,9 @@ test('profiles: someone makes, changes, orders and removes their own', async () 
   assert.deepEqual(list(), []);
   assert.deepEqual(feed.feed(token).follows.map(c => c.name), ['cats', 'comics', 'frogs']);
   const a = make({ name: '  Cat   break ', src: [cats, 'nope', cats] }), b = make({ name: 'Comics', src: [comics], sent: true });
-  assert.deepEqual(list(), [{ id: a.id, name: 'Cat break', src: [cats], sent: false }, { id: b.id, name: 'Comics', src: [comics], sent: true }]);
+  assert.deepEqual(list(), [{ id: a.id, name: 'Cat break', src: [cats], sent: false, order: '' }, { id: b.id, name: 'Comics', src: [comics], sent: true, order: '' }]);
   make({ id: a.id, src: [cats, frogs] });
-  assert.deepEqual(list()[0], { id: a.id, name: 'Cat break', src: [cats, frogs], sent: false }, 'the name stays when only the sources change');
+  assert.deepEqual(list()[0], { id: a.id, name: 'Cat break', src: [cats, frogs], sent: false, order: '' }, 'the name stays when only the sources change');
   make({ id: b.id, to: 0 });
   assert.deepEqual(list().map(q => q.name), ['Comics', 'Cat break']);
   for (const [bad, why] of [[{ name: ' ', src: [cats] }, /name/], [{ name: 'comics', src: [cats] }, /already a profile/], [{ name: 'Empty', src: [] }, /at least one/], [{ id: '999', name: 'x', src: [cats] }, /removed/], [{ name: 'x', src: ['nope'] }, /at least one/]]) assert.throws(() => make(bad), why);
@@ -450,7 +450,7 @@ test('profiles come along in a backup, and setups from before profiles still ope
   assert.deepEqual([other.D.people[0].profiles, other.D.people[0].prefs.all, other.D.people[0].prefs.profiles], [[], true, false]);
   saved.people[0].profiles = [{ id: 5, name: 'x'.repeat(99), src: ['nope', cats, 7] }, null, 'hi', { name: 'no id' }];
   await other.feed.act('restore', { backup: saved });
-  assert.deepEqual(other.D.people[0].profiles, [{ id: '5', name: 'x'.repeat(24), src: [cats], sent: false }]);
+  assert.deepEqual(other.D.people[0].profiles, [{ id: '5', name: 'x'.repeat(24), src: [cats], sent: false, order: '' }]);
 });
 
 test('the first visit can make a profile for each thing you like', async () => {
@@ -458,4 +458,49 @@ test('the first visit can make a profile for each thing you like', async () => {
   const r = await feed.act('start', { name: 'You', preset: 'me', inputs: ['cats.a.com', 'kittens.a.com', 'comics.a.com'], profiles: [{ name: 'Cats', inputs: ['cats.a.com', 'kittens.a.com'] }, { name: 'Comics', inputs: ['comics.a.com'] }, { name: 'Dogs', inputs: ['gone.a.com'] }] });
   assert.equal(r.added.length, 3);
   assert.deepEqual(D.people[0].profiles.map(q => [q.name, q.src.length]), [['Cats', 2], ['Comics', 1]]);
+});
+
+test('a note goes along with a meme, tidied up, and only to who it was for', async () => {
+  const { feed, D } = setup([post(1), post(2)]);
+  for (const [name, preset] of [['Ann', 'me'], ['Ben', 'me'], ['Kid', 'kid']]) await feed.act('person_add', { name, preset });
+  const [ann, ben, kid] = D.people;
+  await follow(feed); for (const x of D.posts) { x.ok = [ann.id]; x.wait = []; }
+  const [a, b] = D.posts;
+  feed.viewer(ann.token, 'send', { id: a.id, to: ben.id, note: '  this   is\n you ' + 'x'.repeat(200) });
+  const got = feed.feed(ben.token).items.find(x => x.id === a.id);
+  assert.equal(got.from, 'Ann'); assert.equal(got.note, ('this is you ' + 'x'.repeat(200)).slice(0, 100));
+  assert.equal(feed.feed(ann.token).items.find(x => x.id === a.id).note, '', 'the note isn’t on everyone’s copy');
+  feed.viewer(ann.token, 'send', { id: b.id, to: kid.id, note: 'look' });
+  assert.deepEqual(feed.state().pending.find(x => x.id === b.id).notes, { [kid.id]: 'look' }, 'you read it before a curated feed does');
+  await feed.act('person_del', { id: ben.id }); assert.equal(a.notes[ben.id], undefined);
+});
+
+test('a profile can have its own order, and a made-up one is ignored', async () => {
+  const { feed, D } = setup([post(1)]);
+  await feed.act('person_add', { name: 'You', preset: 'me' }); await follow(feed);
+  const you = D.people[0], src = [D.creators[0].id], order = () => feed.feed(you.token).profiles[0].order;
+  const { id } = await feed.act('profile', { person: you.id, name: 'Top', src, order: 'top' }); assert.equal(order(), 'top');
+  await feed.act('profile', { person: you.id, id, name: 'Best' }); assert.equal(order(), 'top', 'kept when something else changes');
+  await feed.act('profile', { person: you.id, id, order: 'sideways' }); assert.equal(order(), '');
+});
+
+test('what you change while pictures are still downloading counts', async () => {
+  let during = async () => {}, n = 0;
+  const { feed, D } = setup([post(1)], { async download() { await during(); return { buf: Buffer.concat([png, Buffer.from([99, n++])]), ext: 'png', kind: 'image' }; } });
+  await feed.act('person_add', { name: 'You', preset: 'me' }); await feed.act('person_add', { name: 'Sam', preset: 'me' });
+  const [you, sam] = D.people;
+  during = () => feed.act('person_set', { id: sam.id, mode: 'curated' });
+  await follow(feed);
+  assert.deepEqual(D.posts[0].ok, [you.id]); assert.deepEqual(D.posts[0].wait, [sam.id], 'a feed that became curated waits for your OK');
+  assert.ok(D.creators[0].last > 0, 'remembers when the source last had something new');
+});
+
+test('a source removed while it’s being read leaves nothing behind', async () => {
+  let during = async () => {};
+  let n = 0;
+  const { feed, D, dir } = setup([post(1), post(2), post(3)], { async download() { await during(); return { buf: Buffer.concat([png, Buffer.from([77, n++])]), ext: 'png', kind: 'image' }; } });
+  await feed.act('person_add', { name: 'You', preset: 'me' });
+  during = async () => { if (D.creators.length) await feed.act('creator_del', { id: D.creators[0].id }); };
+  await follow(feed).catch(() => {});
+  assert.equal(D.creators.length, 0); assert.equal(D.posts.length, 0); assert.deepEqual(fs.readdirSync(path.join(dir, 'images')), []);
 });

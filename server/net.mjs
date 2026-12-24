@@ -12,7 +12,7 @@ import net from 'node:net';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 const UA = `zoms-feed/${VERSION} (personal read-only meme reader)`;
 
 const closed = new net.BlockList();

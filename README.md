@@ -8,6 +8,8 @@ No ads, no algorithm, no sign-in. It runs on your own computer.
 
 ![The feed on a phone: one meme at a time with profile tabs at the top, making a new profile, a tall comic opened up, and the grid](docs/feed.png)
 
+![A TV showing one meme across the whole screen, and a phone on its side with the words and buttons next to the meme](docs/tv.png)
+
 ## Try the demo
 
 ```bash
@@ -88,6 +90,7 @@ A profile is a smaller feed inside someone's feed, with its own sources: just th
 - **Make one:** press **+** next to the tabs, name it and pick its sources. Or turn on a few sources in the live filter and press *Save these as a profile*.
 - **Swap:** tap a tab, or press 1 to 9. Each profile shows how many memes you haven't seen, and keeps your place while you're in another one.
 - **Add to one while you look:** the **⋯ menu** on a meme has *Profiles with* its source. Tap a profile to put that source in it.
+- **Order:** each profile can have its own, like newest first for comics and shuffle for cats.
 - **Everything** stays as the first tab. Turn it off if you only want your profiles.
 - **On a TV or tablet:** each profile has its own link, on the **People** tab, so a screen can always open the same one.
 
@@ -101,9 +104,10 @@ You can set up profiles for other people on the **People** tab too, and choose w
 - Posts with several pictures step through them one by one.
 - Videos and GIFs play on their own, muted unless the feed is set to start with sound. Tap a video to pause it, or drag the bar under it.
 - **Grid** (G): see many at once and jump to any of them.
-- **Live filter** (F): search, pick sources, pictures only or GIFs and videos only, change the order, or only see ones you haven't seen. It updates as you type.
-- **⋯ menu** (H): send a meme to someone else in the house, or hide it, or hide everything from that source.
-- **TV mode** (P): moves on by itself. Full screen hides everything but the memes.
+- **Live filter** (F): search words in any order, pick sources, pictures only or GIFs and videos only, change the order, or only see ones you haven't seen. It updates as you type.
+- **⋯ menu** (H): send a meme to someone else in the house, with a note if you like, or hide it, or hide everything from that source.
+- **TV mode** (P): moves on by itself. After a few seconds everything but the meme slips away, and tall comics slide past so you can read them from the couch. Move the mouse or press a key to get the buttons back.
+- **Turn your phone sideways** and the words and buttons move next to the meme.
 - Posts marked sensitive are blurred until tapped, if they're allowed in at all.
 - What you've seen is remembered across your devices.
 - Press **?** for every shortcut.
@@ -123,7 +127,7 @@ You can set up profiles for other people on the **People** tab too, and choose w
 If you run [Ollama](https://ollama.com) on your own server, Zom's Feed can ask it to look at each new picture before it reaches a Curated feed.
 
 1. On the Ollama server, get a model that can see pictures: `ollama pull llava` (or `llama3.2-vision`, `gemma3`, `moondream`).
-2. In **Settings > AI check for kids' feeds**, add the server's address, like `http://192.168.1.20:11434`, and the model name. Press **Test the connection**.
+2. In **Settings > AI check for kids' feeds**, add the server's address, like `http://192.168.1.20:11434`, and the model name. Press **Test the connection**. It says so if the model can only read text.
 3. Turn it on.
 
 Pictures the AI isn't sure about wait on the Review tab with its reason, even from sources set to auto-approve. Videos and GIFs can't be checked, so by default they wait too. The AI can be wrong both ways: it only ever holds posts back for you, and never lets anything in by itself. Pictures are only sent to your own server.

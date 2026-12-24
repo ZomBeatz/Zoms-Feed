@@ -130,7 +130,7 @@
       const sug = S.suggested.filter(x => !topic || x.topic === topic);
       return `<div class="pad"><h1>Sources</h1>
         ${S.asks.length ? `<section class="card"><h3>Requests</h3>${S.asks.map(a => `<div class="row"><p class="grow"><b>${esc(a.name)}</b> asked for “${esc(a.what)}”</p><button type="button" data-a="useask" data-id="${esc(a.id)}">Search for it</button><button type="button" class="ghost" data-a="noask" data-id="${esc(a.id)}">Dismiss</button></div>`).join('')}</section>` : ''}
-        <form class="card" data-f="find"><h3>Find something to follow</h3><div class="row"><input class="grow" id="handle" name="input" placeholder="Search a word like capybara, or paste a link" aria-label="Search, or paste a link or handle" value="${esc(found?.q || '')}" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="search" required><button class="go">Go</button></div>
+        <form class="card" data-f="find"><h3>Find something to follow</h3><div class="row"><input class="grow" id="handle" name="input" placeholder="A word like capybara, or a link" aria-label="Search, or paste a link or handle" value="${esc(found?.q || '')}" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="search" required><button class="go">Go</button></div>
           ${found ? `<div class="sug" aria-live="polite">${found.busy ? '<p class="hint">Looking around…</p>' : found.error ? `<p class="err">${esc(found.error)}</p>` : `${found.list.length ? found.list.slice(0, found.all ? 99 : 8).map(offerRow).join('') : '<p class="hint">No communities or accounts found for that. These might still have something:</p>'}${found.list.length > 8 && !found.all ? `<button type="button" class="ghost" data-a="foundall">Show all ${found.list.length}</button>` : ''}${found.more.length && (found.all || found.list.length <= 8) ? `<h4 class="gap">Picture libraries</h4>${found.more.map(offerRow).join('')}` : ''}`}<div><button type="button" class="ghost" data-a="unfind">Clear results</button></div></div>` : ''}
           <details id="d-help"><summary class="hint">What can I paste?</summary><dl class="examples">${S.help.map(([w, d]) => `<dt><code>${esc(w)}</code></dt><dd>${esc(d)}</dd>`).join('')}</dl>
             <p class="hint">Moving from a feed reader? Export your feeds as an OPML file and <button type="button" class="linkish" data-a="opml">add them all at once</button>.</p><input type="file" id="opml" accept=".opml,.xml,text/xml,text/x-opml" hidden>
@@ -170,7 +170,7 @@
           <p>Your own AI server can look at each new picture before it reaches a Curated feed. Anything it isn’t sure about waits for you on the Review tab, with its reason. It runs on your server with <b>Ollama</b> and a model that can see pictures, so nothing is sent anywhere else.</p>
           <label class="opt"><input type="checkbox" name="on" ${R.ai.on ? 'checked' : ''}><span><b>Check new pictures with AI</b><span class="hint num">${plural(R.aiChecked, 'picture')} checked so far, ${plural(R.aiHeld, 'post')} held for you.</span></span></label>
           <div class="two"><label>AI server address<input name="url" value="${esc(R.ai.url)}" placeholder="http://192.168.1.20:11434" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
-            <label>Model<input name="model" value="${esc(R.ai.model)}" placeholder="llava" autocapitalize="none" autocomplete="off" spellcheck="false"><span class="hint">Any Ollama model that can see pictures, like llava, llama3.2-vision, gemma3 or moondream.</span></label></div>
+            <label>Model<input name="model" value="${esc(R.ai.model)}" placeholder="llava" list="aimodels" autocapitalize="none" autocomplete="off" spellcheck="false"><span class="hint">Any Ollama model that can see pictures, like llava, llama3.2-vision, gemma3 or moondream.</span></label></div><datalist id="aimodels">${['llava', 'llama3.2-vision', 'gemma3', 'moondream'].map(m => `<option value="${m}">`).join('')}</datalist>
           <fieldset><legend><b>Who it watches over</b></legend>${[['curated', 'Curated feeds', 'Pictures on their way to a Curated feed wait for you if the AI isn’t sure.'], ['all', 'Everyone', 'Everything feeds wait for you on those pictures too.']].map(([v, l, d]) => `<label class="opt"><input type="radio" name="who" value="${v}" ${R.ai.who === v ? 'checked' : ''}><span><b>${l}</b><span class="hint">${d}</span></span></label>`).join('')}</fieldset>
           <label class="opt"><input type="checkbox" name="hold" ${R.ai.unchecked === 'hold' ? 'checked' : ''}><span><b>Hold what the AI can’t check</b><span class="hint">Videos, GIFs, and pictures it had no answer for wait for you too.</span></span></label>
           <p class="hint">The AI can be wrong. It only holds posts back for you to look at, and never lets anything in by itself.</p>
@@ -190,11 +190,11 @@
           <p class="hint">${S.demo ? 'This is the demo, so nothing goes online.' : `Everything is saved on this computer, in ${esc(S.dataDir)}.`} Version ${esc(S.version || '')}.</p></section></div>`;
     },
   };
-  const card = (x, cls) => `<article class="memo ${cls}" ${cls ? 'aria-hidden="true"' : ''}>${x.flag ? `<div class="flag">${I.warn}${esc(x.flag)}</div>` : ''}${pics(x.media, x.who)}<div class="txt"><h3>${esc(x.who)}${x.author && x.author !== x.who ? ` <span class="hint">· ${esc(x.author)}</span>` : ''}</h3>${Object.keys(x.from).length ? `<p class="from">${esc(and([...new Set(Object.values(x.from))]))} sent this to ${esc(names(Object.keys(x.from).filter(id => x.wait.includes(id))))}</p>` : ''}${x.text ? `<p class="words">${esc(x.text)}</p>` : ''}<p class="hint">${x.media.length > 1 ? `${x.media.length} pictures, swipe inside to see them. ` : ''}${x.score ? `${plural(x.score, 'like')}. ` : ''}${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">See the original</a>` : ''}</p></div><div class="stamp y">Approve</div><div class="stamp n">Skip</div></article>`;
+  const card = (x, cls) => `<article class="memo ${cls}" ${cls ? 'aria-hidden="true"' : ''}>${x.flag ? `<div class="flag">${I.warn}${esc(x.flag)}</div>` : ''}${pics(x.media, x.who)}<div class="txt"><h3>${esc(x.who)}${x.author && x.author !== x.who ? ` <span class="hint">· ${esc(x.author)}</span>` : ''}</h3>${Object.keys(x.from).length ? `<p class="from">${esc(and([...new Set(Object.values(x.from))]))} sent this to ${esc(names(Object.keys(x.from).filter(id => x.wait.includes(id))))}${Object.values(x.notes).length ? `: <span class="note">${Object.values(x.notes).map(n => `“${esc(n)}”`).join(' ')}</span>` : ''}</p>` : ''}${x.text ? `<p class="words">${esc(x.text)}</p>` : ''}<p class="hint">${x.media.length > 1 ? `${x.media.length} pictures, swipe inside to see them. ` : ''}${x.score ? `${plural(x.score, 'like')}. ` : ''}${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">See the original</a>` : ''}</p></div><div class="stamp y">Approve</div><div class="stamp n">Skip</div></article>`;
   function source(c) {
     const anyCur = c.people.some(id => S.people.find(p => p.id === id)?.mode === 'curated'), more = open === c.id;
     const opts = anyCur ? [['review', 'Review first'], ['auto', 'Auto-approve'], ['paused', 'Paused']] : [['review', 'On'], ['paused', 'Paused']];
-    return `<section><div class="row"><div class="grow"><h3>${esc(c.name)}</h3><p class="hint">${esc(S.kinds[c.type] || c.type)}. ${esc(c.handle)}. Checked ${ZB.ago(c.pulled)}${c.added ? `, ${plural(c.added, 'post')} so far` : ''}${c.waiting ? `, ${c.waiting} waiting` : ''}.${c.shared ? ` In feeds: ${c.shared}.${c.hearts ? ` Saved ${plural(c.hearts, 'time')}.` : ''}${c.hides ? ` Hidden ${plural(c.hides, 'time')}.` : ''}` : ''}</p></div>${c.trust === 'paused' ? '<span class="status mute">Paused</span>' : c.error ? '<span class="status bad">Problem</span>' : '<span class="status ok">On</span>'}</div>
+    return `<section><div class="row"><div class="grow"><h3>${esc(c.name)}</h3><p class="hint">${esc(S.kinds[c.type] || c.type)}. ${esc(c.handle)}. Checked ${ZB.ago(c.pulled)}${c.last && Date.now() - c.last > 2 * 864e5 ? `, last new post ${ZB.ago(c.last)}` : ''}${c.added ? `, ${plural(c.added, 'post')} so far` : ''}${c.waiting ? `, ${c.waiting} waiting` : ''}.${c.shared ? ` In feeds: ${c.shared}.${c.hearts ? ` Saved ${plural(c.hearts, 'time')}.` : ''}${c.hides ? ` Hidden ${plural(c.hides, 'time')}.` : ''}` : ''}</p></div>${c.trust === 'paused' ? '<span class="status mute">Paused</span>' : c.error ? '<span class="status bad">Problem</span>' : '<span class="status ok">On</span>'}</div>
       ${c.error ? `<p class="err">${esc(c.error)}${c.fails > 2 ? ` It has failed ${c.fails} times in a row, so it’s checked less often.` : ''}</p>` : ''}${c.aiError ? `<p class="err">AI check: ${esc(c.aiError)}</p>` : ''}${c.warn ? `<p class="hint warnline">${I.warn} ${esc(c.warn)}</p>` : ''}
       ${seg(`How posts from ${c.name} are handled`, 'trust', c.id, c.trust === 'auto' && !anyCur ? 'review' : c.trust, opts)}
       <div class="row"><span class="hint">Who gets them</span><div class="chips grow">${chips(S.people, c.people, 'cwho', `data-c="${esc(c.id)}"`)}</div></div>
@@ -312,7 +312,9 @@
   }
 
   // Saves one of the settings forms. If something's wrong with it, what was typed stays to be fixed.
-  async function saveForm(f, data, msg) { try { await api('/api/act/settings', data); delete f.dataset.dirty; load.key = null; await load(); say(msg); } catch (e) { say(e.message); } }
+  async function saveForm(f, data, msg) { try { await api('/api/act/settings', data); delete f.dataset.dirty; load.key = null; await load(); say(msg); return true; } catch (e) { say(e.message); } }
+  // Says whether the AI server answers, and lists the models on it that can see pictures.
+  async function testAI(f) { try { const r = await api('/api/act/ai_test', aiForm(f)); say(r.message); const l = $('#aimodels'); if (l && r.models.length) l.innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join(''); } catch (e) { say(e.message); } }
   const aiForm = f => { const d = Object.fromEntries(new FormData(f)); return { on: !!d.on, url: d.url, model: d.model, who: d.who, unchecked: d.hold ? 'hold' : 'allow' }; };
 
   // ---- profiles ----
@@ -328,6 +330,7 @@
         ${all.length ? '' : '<p class="hint">You’re not following anything yet. Add some sources first, then sort them into profiles.</p>'}
         ${some(all.filter(has), 'What’s in it')}${some(all.filter(c => !has(c)), `Not in ${its(p.name)} feed yet. Picking one adds it`)}
         <label class="opt"><input type="checkbox" name="sent" ${q?.sent ? 'checked' : ''}><span>What people send ${p.name === 'You' ? 'you' : 'them'}</span></label>
+        <label>Order<select name="order">${ZB.ORDERS.map(([v, l]) => `<option value="${v}" ${(q?.order || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <div class="row"><button class="go">${q ? 'Save' : 'Make profile'}</button><span class="grow"></span>${q ? `<button type="button" class="ghost bad" data-a="delprof" data-sure="Delete it?">Delete</button>` : ''}</div></form>
       ${q ? `<label>Link that opens this profile${linkRow(link, 'Link to ' + q.name)}<span class="hint">Handy for a TV or tablet that always shows the same one.</span></label>` : ''}`);
     if (!q) $('[name=name]', sheet).focus();
@@ -376,7 +379,7 @@
     quiet(b, id) { quiet(act('person_set', { id, prefs: { quiet: b.checked ? '21:00-07:00' : '' } }, b.checked ? 'Quiet hours are on' : 'Always open')); },
     // settings
     light() { const t = $('textarea[name=block]'), have = t.value.split(',').map(s => s.trim()).filter(Boolean); t.value = [...new Set([...have, ...S.lightWords.split(',').map(s => s.trim())])].join(', '); t.form.dataset.dirty = '1'; say('Added. Press Save rules to keep them.'); },
-    aitest(b) { say('Asking your AI server…'); api('/api/act/ai_test', aiForm(b.closest('form'))).then(r => say(r.message), e => say(e.message)); },
+    aitest(b) { say('Asking your AI server…'); testAI(b.closest('form')); },
     theme(b) { ZB.setTheme(b.dataset.v); draw(); }, async copy(b) { say(await ZB.copy(b.dataset.v) ? 'Copied' : 'Couldn’t copy. Select the text and copy it instead.'); },
     async lock() { await quiet(api('/api/lock', {})); location.reload(); }, async newkey() { try { await api('/api/newkey', {}); load.key = null; await load(); say('New manager link made. The old one no longer works.'); } catch (e) { say(e.message); } },
     // first run
@@ -424,9 +427,9 @@
     if (f.dataset.f === 'person') quiet(act('person_add', { name: d.name, preset: d.preset }, r => `${r.name} has a feed. Send them their link from here.`));
     if (f.dataset.f === 'rules') saveForm(f, { ...d, ads: !!d.ads, noai: !!d.noai, dedupe: !!d.dedupe, video: !!d.video }, 'Rules saved');
     if (f.dataset.f === 'bridges') saveForm(f, { bridges: d.bridges }, 'Bridges saved');
-    if (f.dataset.f === 'ai') saveForm(f, { ai: aiForm(f) }, d.on && !d.url.trim() ? 'Saved, but it needs the server’s address to work' : d.on ? 'The AI check is on' : 'AI check saved');
+    if (f.dataset.f === 'ai') saveForm(f, { ai: aiForm(f) }, d.on && !d.url.trim() ? 'Saved, but it needs the server’s address to work' : d.on ? 'The AI check is on. Testing it…' : 'AI check saved').then(ok => ok && d.on && d.url.trim() && testAI(f));
     if (f.dataset.f === 'prof') {
-      const p = prof; try { await act('profile', { person: p.person, id: p.id, name: d.name, src: [...p.src], sent: !!d.sent }); if (prof === p) ZB.close(sheet); say(p.id ? 'Saved' : `${d.name.trim()} is in ${nameOf(p.person) === 'You' ? 'your' : nameOf(p.person) + '’s'} feed now`); } catch {}
+      const p = prof; try { await act('profile', { person: p.person, id: p.id, name: d.name, src: [...p.src], sent: !!d.sent, order: d.order }); if (prof === p) ZB.close(sheet); say(p.id ? 'Saved' : `${d.name.trim()} is in ${nameOf(p.person) === 'You' ? 'your' : nameOf(p.person) + '’s'} feed now`); } catch {}
     }
     if (f.dataset.f === 'find' && d.input.trim()) find(d.input.trim());
     if (f.dataset.f === 'link' && d.url.trim()) { say('Getting it…'); const cap = $('#ucap'); if (await quiet(act('send_link', { url: d.url, people: sendTo(), text: cap.value }, `Sent to ${names(sendTo())}`))) { const i = $('[name=url]'), c = $('#ucap'); if (i) i.value = ''; if (c) c.value = ''; } }

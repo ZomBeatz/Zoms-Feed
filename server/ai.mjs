@@ -21,7 +21,7 @@ export function verdict(text) {
   try { j = JSON.parse(s); } catch { const m = s.match(/\{[\s\S]*\}/); if (m) try { j = JSON.parse(m[0]); } catch {} }
   if (j && typeof j.safe === 'boolean') return { safe: j.safe, reason: String(j.reason || '').replace(/\s+/g, ' ').slice(0, 80) };
   if (j && typeof j.safe === 'string') return { safe: /^(true|yes|safe)$/i.test(j.safe), reason: String(j.reason || '').slice(0, 80) };
-  if (/\bunsafe\b|"safe"\s*:\s*false/i.test(s)) return { safe: false, reason: '' };
+  if (/\bunsafe\b|"safe"\s*:\s*false|(\bnot|n[’']t)\s+(\w+\s+)?safe\b/i.test(s)) return { safe: false, reason: '' };
   if (/\bsafe\b/i.test(s)) return { safe: true, reason: '' };
   return null; // couldn't tell
 }
@@ -33,8 +33,19 @@ export async function check(cfg, buf) {
   return verdict(r?.response);
 }
 
-// Asks the server which models it has, so Settings can say whether the setup works.
+// Asks the server which models it has, so Settings can say whether the setup works. Newer versions
+// of Ollama also say what each one can do: `sees` is true or false, or null when it doesn't say.
 export async function models(cfg) {
   const r = await net.json(cfg.url.replace(/\/+$/, '') + '/api/tags');
-  return (r?.models || []).map(m => m.name);
+  return (r?.models || []).map(m => ({ name: String(m.name), sees: Array.isArray(m.capabilities) ? m.capabilities.includes('vision') : null }));
+}
+export const pick = (list, model) => list.find(m => m.name === model) || list.find(m => m.name === model + ':latest') || (model.includes(':') ? undefined : list.find(m => m.name.split(':')[0] === model));
+
+// A model that only reads text might still answer "safe" about a picture it never saw. This asks
+// first, and remembers the answer for a while.
+let asked = { key: '', until: 0, blind: false };
+export async function blind(cfg, now = Date.now()) {
+  const key = cfg.url + ' ' + cfg.model;
+  if (asked.key !== key || asked.until < now) asked = { key, until: now + 10 * 6e4, blind: pick(await models(cfg), cfg.model)?.sees === false };
+  return asked.blind;
 }

@@ -8,16 +8,17 @@ import http from 'node:http';
 import { openStore } from '../server/store.mjs';
 import { Feed } from '../server/feed.mjs';
 import * as net from '../server/net.mjs';
+import { pick, verdict } from '../server/ai.mjs';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
 const gif = Buffer.from('GIF89a0000000000');
 
 // Answers "unsafe" for pictures whose last byte is odd.
-async function fakeOllama({ broken = false } = {}) {
+async function fakeOllama({ broken = false, models = [{ name: 'llava:latest' }] } = {}) {
   const seen = [];
   const server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
-    if (req.url === '/api/tags') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ models: [{ name: 'llava:latest' }] })); }
+    if (req.url === '/api/tags') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ models })); }
     if (req.url === '/api/generate') {
       if (broken) { res.writeHead(500); return res.end('model not loaded'); }
       const j = JSON.parse(body); seen.push(j);
@@ -103,4 +104,24 @@ test('bad bridge and AI addresses are refused, and a backup keeps them tidy', as
   await feed.act('restore', { backup: b });
   assert.deepEqual(D.settings.bridges, []);
   assert.equal(net.isTrusted('http://192.168.1.20:1200/twitter/user/x'), false);
+});
+
+test('a model that can’t see pictures is never asked about one', async () => {
+  const ai = await fakeOllama({ models: [{ name: 'coder:30b', capabilities: ['completion', 'tools'] }, { name: 'gemma3:4b', capabilities: ['completion', 'vision'] }] });
+  try {
+    const { feed, D } = setup([post(2)]);
+    await feed.act('person_add', { name: 'Me', preset: 'me' });
+    await feed.act('settings', { ai: { on: true, url: ai.url, model: 'coder:30b', who: 'all' } });
+    const r = await feed.act('ai_test', {}); assert.equal(r.found, false); assert.match(r.message, /can only read text.*gemma3:4b/); assert.deepEqual(r.models, ['gemma3:4b']);
+    await feed.act('creator_add', { input: 'pals' });
+    assert.equal(ai.seen.length, 0); assert.deepEqual(D.posts[0].ok, []); assert.match(D.creators[0].aiError, /can’t see pictures/);
+    assert.equal((await feed.act('ai_test', { url: ai.url, model: 'gemma3' })).found, true, 'the short name is enough');
+  } finally { ai.close(); net.trust([]); }
+});
+
+test('reads the AI’s answer carefully', () => {
+  assert.equal(verdict('{"safe": true, "reason": "a cat"}').safe, true);
+  for (const s of ['This is not safe for children.', 'It isn’t safe.', "It isn't really safe", 'unsafe', '{"safe": false}']) assert.equal(verdict(s)?.safe, false, s);
+  assert.equal(verdict('This looks safe.').safe, true); assert.equal(verdict('a cat in a box'), null);
+  const list = [{ name: 'qwen:7b' }, { name: 'llava:latest' }]; assert.equal(pick(list, 'llava').name, 'llava:latest'); assert.equal(pick(list, 'qwen').name, 'qwen:7b'); assert.equal(pick(list, 'qwen:30b'), undefined, 'a different size is a different model');
 });
