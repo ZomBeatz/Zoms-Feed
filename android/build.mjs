@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.dirname(here), out = path.join(here, 'build');
 const MIN = 29, TARGET = 36;
-export const SHARED = ['feed', 'look', 'defaults', 'sources', 'ai', 'net', 'store', 'services/bluesky', 'services/collections', 'services/common', 'services/fediverse', 'services/feeds'];
+export const SHARED = ['feed', 'look', 'defaults', 'grown', 'sources', 'ai', 'net', 'store', 'services/bluesky', 'services/collections', 'services/common', 'services/fediverse', 'services/feeds'];
 const NODE = { crypto: 'crypto', zlib: 'zlib', net: 'net', path: 'path', fs: 'none', http: 'none', https: 'none', dns: 'none', stream: 'none' };
 // Words that only make sense on a computer. Each has to be found, so a change over there can't slip by here.
 const WORDS = {

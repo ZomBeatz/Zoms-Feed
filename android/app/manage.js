@@ -32,6 +32,7 @@
   const close = `<button type="button" class="ghost" data-a="shut" aria-label="Close">${I.x}</button>`;
   const following = input => { const s = input.toLowerCase(), short = s.replace(/@[\w.-]+$/, ''); return S.creators.some(c => { const h = (c.handle || '').toLowerCase(); return h === s || h === '@' + s || (s[0] === '#' && h.startsWith(short + '@')) || c.ref?.toLowerCase() === s; }); };
   const offer = x => `<div class="sugi"><div class="grow"><b>${esc(x.name)}</b> <span class="hint">${esc(x.where)}</span>${x.adult ? ' <span class="status warn">Adult</span>' : ''}<p class="hint">${esc(x.note)}</p></div>${following(x.input) ? '<span class="status mute">Following</span>' : `<button type="button" class="ghost" data-a="preview" data-v="${esc(x.input)}">Look</button><button type="button" data-a="add" data-v="${esc(x.input)}">Add</button>`}</div>`;
+  const allowed = () => S.settings.nsfw !== 'drop';
   const picks = () => S.suggested.filter(x => picked.has(x.topic));
   const profiles = () => Object.entries(S.topics).map(([k, name]) => ({ name, inputs: picks().filter(x => x.topic === k).map(x => x.input) })).filter(t => t.inputs.length);
 
@@ -49,7 +50,7 @@
       const sug = S.suggested.filter(x => !topic || x.topic === topic), bad = S.creators.filter(c => c.error).length;
       const list = [...S.creators].filter(c => !srcq || `${c.name} ${c.handle} ${S.kinds[c.type]}`.toLowerCase().includes(srcq.toLowerCase())).sort((a, b) => !!b.error - !!a.error || a.name.localeCompare(b.name));
       return `<div class="pad"><form class="card" data-f="find"><h3>Find something to follow</h3><div class="row"><input class="grow" id="handle" name="input" placeholder="A word like capybara, or a link" aria-label="Search, or paste a link or handle" value="${esc(found?.q || '')}" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="search" required><button class="go">Go</button></div>
-          ${found ? `<div class="sug" aria-live="polite">${found.busy ? '<p class="hint">Looking around…</p>' : found.error ? `<p class="err">${esc(found.error)}</p>` : `${found.list.length ? found.list.slice(0, found.all ? 99 : 8).map(offer).join('') : '<p class="hint">No communities or accounts found for that. These might still have something:</p>'}${found.list.length > 8 && !found.all ? `<button type="button" class="ghost" data-a="all">Show all ${found.list.length}</button>` : ''}${found.more.length && (found.all || found.list.length <= 8) ? `<h4 class="gap">Picture libraries</h4>${found.more.map(offer).join('')}` : ''}`}<div><button type="button" class="ghost" data-a="unfind">Clear results</button></div></div>` : ''}
+          ${found ? `<div class="sug" aria-live="polite">${found.busy ? '<p class="hint">Looking around…</p>' : found.error ? `<p class="err">${esc(found.error)}</p>` : `${found.list.length ? found.list.slice(0, found.all ? 99 : 8).map(offer).join('') : '<p class="hint">No communities or accounts found for that. These might still have something:</p>'}${found.list.length > 8 && !found.all ? `<button type="button" class="ghost" data-a="all">Show all ${found.list.length}</button>` : ''}${found.more.length && (found.all || found.list.length <= 8) ? `<h4 class="gap">Picture libraries</h4>${found.more.map(offer).join('')}` : ''}`}${found.hidden ? `<p class="hint num">${plural(found.hidden, 'more result')} ${found.hidden === 1 ? 'is' : 'are'} 18+. <button type="button" class="linkish" data-a="grown" data-then="find">Show 18+</button></p>` : ''}<div><button type="button" class="ghost" data-a="unfind">Clear results</button></div></div>` : ''}
           <details id="d-help"><summary class="hint">What can I paste?</summary><dl class="examples">${S.help.map(([w, d]) => `<dt><code>${esc(w)}</code></dt><dd>${esc(d)}</dd>`).join('')}</dl>
             <p class="hint">Moving from a feed reader? Export your feeds as an OPML file and <button type="button" class="linkish" data-a="opml">add them all at once</button>.</p><input type="file" id="opml" accept=".opml,.xml,text/xml,text/x-opml" hidden></details>
           <p class="hint">Reddit, Instagram, TikTok, X, iFunny and similar apps only work for people who sign in, so Zom’s Feed can’t read them. When you see a good one there, use their Share button and pick Zom’s Feed to add it to your feed.</p></form>
@@ -70,9 +71,11 @@
           <div class="two">${num('hours', 'Look every (hours)')}${num('perCheck', 'Most new ones per source')}${num('maxAge', 'Skip posts older than (days)')}${num('videoMax', 'Largest video (MB)')}${num('cap', 'Storage limit (MB)', `Using ${size(S.used)}. Oldest unsaved ones go first.`)}</div></section>
         <section class="card"><h3>What to leave out</h3>
           ${box(rule('ads'), R.ads, 'Sponsored posts', `${plural(R.adsSkipped, 'post')} skipped so far.`)}${box(rule('noai'), R.noai, 'Posts tagged as made by AI', 'Only catches posts that say so.')}${box(rule('dedupe'), R.dedupe, 'Repeats', `Even when resized or saved again. ${plural(R.repeats, 'repeat')} skipped so far.`)}
-          ${box('id="adult"', R.nsfw === 'drop', 'Posts a site marks as adult or sensitive', 'Turn this off to let them in behind a blur.')}
           <label>Posts with these words<textarea rows="2" ${rule('block')} placeholder="Separate words with commas" autocapitalize="none">${esc(R.block)}</textarea><span class="hint num">${plural(R.blockedCount, 'post')} left out so far. Checks the text, not words inside a picture.</span></label>
           <div><button type="button" class="ghost" data-a="light">Add politics, news and violence</button></div></section>
+        <section class="card"><h3>18+</h3>
+          ${box('id="adult"', allowed(), 'Show adult posts', allowed() ? 'Search finds adult places too, and there’s an 18+ topic under Good places to start.' : 'Off, so posts marked adult or sensitive are left out, and search skips adult places.')}${allowed() ? box(pref('blur'), f.blur, 'Blur them until I tap') : ''}
+          <p class="hint">Anything adult that hints at someone under 18 is always left out.</p></section>
         <section class="card"><h3>Theme</h3><div class="seg" role="group" aria-label="Theme">${[['auto', 'Match my phone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button type="button" data-a="theme" data-v="${v}" aria-pressed="${ZB.theme() === v}">${l}</button>`).join('')}</div></section>
         <section class="card"><h3>Backup</h3><p>Your setup only lives on this phone, so removing the app removes it too. Save your sources, profiles and settings as a file to keep them. Pictures aren’t included.</p>
           <div class="row"><button type="button" data-a="backup">Save a backup</button><button type="button" class="ghost" data-a="restore">Restore one</button><input type="file" id="restore" accept="application/json,.json" hidden></div><p class="hint">Backups from Zom’s Feed on a computer work too. Restoring replaces your sources and settings.</p></section>
@@ -81,7 +84,7 @@
   };
   function source(c) {
     const more = open === c.id, set = k => `data-src="${k}" data-id="${esc(c.id)}"`;
-    return `<section><div class="srcline"><div class="grow"><h3>${esc(c.name)}</h3><p class="hint">${esc(S.kinds[c.type] || c.type)}${c.trust === 'paused' ? '. Paused' : c.pulled ? `. Checked ${ZB.ago(c.pulled)}${c.last && Date.now() - c.last > 2 * 864e5 ? `, last new one ${ZB.ago(c.last)}` : ''}` : ''}</p></div><label class="switch"><input type="checkbox" role="switch" ${set('trust')} ${c.trust === 'paused' ? '' : 'checked'} aria-label="${esc(c.name)} is on"><span></span></label></div>
+    return `<section><div class="srcline"><div class="grow"><h3>${esc(c.name)}</h3><p class="hint">${esc(S.kinds[c.type] || c.type)}${c.adult ? ', 18+' : ''}${c.trust === 'paused' ? '. Paused' : c.adult && !allowed() ? '. Off while adult posts are off' : c.pulled ? `. Checked ${ZB.ago(c.pulled)}${c.last && Date.now() - c.last > 2 * 864e5 ? `, last new one ${ZB.ago(c.last)}` : ''}` : ''}</p></div><label class="switch"><input type="checkbox" role="switch" ${set('trust')} ${c.trust === 'paused' ? '' : 'checked'} aria-label="${esc(c.name)} is on"><span></span></label></div>
       ${c.error ? `<p class="err">${esc(c.error)}</p>` : ''}${c.warn ? `<p class="hint warnline">${I.warn} ${esc(c.warn)}</p>` : ''}
       ${more ? `<p class="hint num">${esc(c.handle)}. ${plural(c.added || 0, 'post')} so far${c.hearts ? `, ${c.hearts} saved` : ''}${c.hides ? `, ${c.hides} hidden` : ''}.</p><div class="two">${c.sorts ? `<label>Which posts${select(set('sort'), c.sort, Object.entries(c.sorts))}</label>` : ''}
         ${c.likes ? `<label>Only with at least this many likes${number(set('minScore'), c.minScore, 0, 1e6)}</label>` : ''}<label>Most new ones per check${number(set('perCheck'), c.perCheck, 0, 50)}<span class="hint">0 uses the setting for everything (${S.settings.perCheck}).</span></label>
@@ -94,7 +97,7 @@
   async function find(q) {
     if (direct(q)) return preview(q);
     found = { q, busy: true, list: [], more: [] }; draw();
-    try { const r = await api('/api/act/find', { q }); if (found?.q === q) found = { q, list: r.found, more: r.more }; } catch (e) { found = { q, error: e.message, list: [], more: [] }; }
+    try { const r = await api('/api/act/find', { q }); if (found?.q === q) found = { q, list: r.found, more: r.more, hidden: r.hidden }; } catch (e) { found = { q, error: e.message, list: [], more: [] }; }
     draw();
   }
   const follow = (input, more = {}) => { say('Looking it up…'); return quiet(act('creator_add', { input, background: true, ...more }, r => `Following ${r.name}. Getting its posts…`)); };
@@ -104,10 +107,17 @@
     let r; try { r = await api('/api/act/preview', { input }); } catch (e) { r = { error: e.message }; }
     if (look !== mine || !sheet.open) return;
     if (r.error) { sheet.innerHTML = `<div class="row"><h3 class="grow">Can’t follow that</h3>${close}</div><p>${esc(r.error)}</p><div class="row"><button type="button" data-a="shut">OK</button>${one}</div>`; return; }
+    if (r.off) { sheet.innerHTML = `<div class="row"><h3 class="grow">${esc(r.name)} is 18+</h3>${close}</div><p>Adult posts are turned off right now.</p><div class="row"><button type="button" class="go" data-a="grown" data-then="look">Turn them on</button><button type="button" class="ghost" data-a="shut">Not now</button></div>`; return; }
     const facts = [r.kind, r.week === null ? '' : r.week ? `${plural(r.week, 'post')} with pictures this week` : 'nothing new this week', r.videos ? plural(r.videos, 'video') : '', r.hidden ? `${plural(r.hidden, 'adult post')} left out` : ''].filter(Boolean), tabs = me()?.profiles || [];
     sheet.innerHTML = `<div class="row"><div class="grow"><h2>${esc(r.name)}</h2><p class="hint">${esc(r.handle)}${r.url ? ` · <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Visit</a>` : ''}</p></div>${close}</div><p class="hint num">${esc(facts.join(', '))}.</p>${r.warn ? `<p class="hint warnline">${I.warn} ${esc(r.warn)}</p>` : ''}
-      ${r.items.length ? `<div class="wall">${r.items.map(x => `<span class="cell ${x.nsfw ? 'blur' : ''}"><span class="thumb"><img src="${esc(x.src)}" alt="${esc(x.text)}"></span></span>`).join('')}</div>` : `<p>${r.count ? 'Its latest posts are all videos or marked adult, so there are no pictures to show here.' : 'It has no recent posts with pictures. You can still follow it for when it does.'}</p>`}
+      ${r.items.length ? `<div class="wall">${r.items.map(x => `<span class="cell ${x.nsfw && me()?.prefs.blur !== false ? 'blur' : ''}"><span class="thumb"><img src="${esc(x.src)}" alt="${esc(x.text)}"></span></span>`).join('')}</div>` : `<p>${r.count ? 'Its latest posts are all videos or marked adult, so there are no pictures to show here.' : 'It has no recent posts with pictures. You can still follow it for when it does.'}</p>`}
       ${r.following ? `<p><b>You already follow this one.</b></p>${one && `<div>${one}</div>`}` : `${tabs.length ? `<div class="row"><span class="hint">Put it in</span><div class="chips">${tabs.map(q => chip('lookprof', q.id, esc(q.name), false)).join('')}</div></div>` : ''}<div class="row"><button type="button" class="go" data-a="lookadd">Follow</button>${one || '<button type="button" class="ghost" data-a="shut">Not this one</button>'}</div>`}`;
+  }
+
+  // Adult posts are off until you say you're an adult. After that, it carries on with what you were doing.
+  function askAge(then, input) {
+    ZB.open(sheet, `<div class="row"><h3 class="grow">Are you 18 or older?</h3>${close}</div><p>Turning this on lets in posts with nudity and sex, and helps you search for them. They stay blurred until you tap, and you can turn it off again in Settings.</p>
+      <div class="row"><button type="button" class="go" data-a="isgrown" data-then="${then || ''}" data-v="${esc(input || '')}">Yes, I’m 18 or older</button><button type="button" class="ghost" data-a="shut">No</button></div>`);
   }
 
   // ---- buttons ----
@@ -120,6 +130,12 @@
     prof: b => { const c = b.dataset.id, on = me().profiles.filter(q => q.src.includes(c)).map(q => q.id); quiet(act('creator_set', { id: c, profiles: flip(on, b.dataset.v) }, 'Saved')); },
     unmute: b => quiet(act('person_set', { id: me().id, unmute: b.dataset.v }, 'You’ll see it again')), theme: b => { ZB.setTheme(b.dataset.v); draw(); },
     light: () => { const have = S.settings.block.split(',').map(s => s.trim()).filter(Boolean); quiet(act('settings', { block: [...new Set([...have, ...S.lightWords.split(',').map(s => s.trim())])].join(', ') }, 'Added')); },
+    grown: b => askAge(b.dataset.then, look?.input),
+    isgrown: async b => {
+      const { then, v } = b.dataset; b.disabled = true;
+      try { await act('settings', { nsfw: 'mark' }); await act('person_set', { id: me().id, prefs: { adult: true } }, 'Adult posts are on'); } catch { return H.shut(); }
+      if (then === 'look' && v) return preview(v); H.shut(); if (then === 'find' && found) find(found.q);
+    },
     backup: async () => parent.Phone.backup(JSON.stringify(await api('/api/backup'), null, 1)),
     topicpick: b => { const v = b.dataset.v; picked.has(v) ? picked.delete(v) : picked.add(v); draw(); },
     start: async () => {
@@ -142,7 +158,7 @@
     if (t.id === 'opml' && f) return f.text().then(text => quiet(act('opml', { text }, r => `Adding ${plural(r.added.length, 'feed')}${r.skipped.length ? `. Skipped ${r.skipped.length}` : ''}`)));
     if (t.id === 'each') { each = v; return; }
     if (t.id === 'wifi') return quiet(api('/api/phone', { wifi: v }).then(load));
-    if (t.id === 'adult') return quiet(act('settings', { nsfw: v ? 'drop' : 'mark' }).then(() => act('person_set', { id: me().id, prefs: { adult: !v } }, 'Saved')));
+    if (t.id === 'adult') { if (v) { t.checked = false; return askAge(); } return quiet(act('settings', { nsfw: 'drop' }).then(() => act('person_set', { id: me().id, prefs: { adult: false } }, 'Adult posts are off, and the ones here are hidden'))); }
     if (t.id === 'quiet') return quiet(act('person_set', { id: me().id, prefs: { quiet: v ? '22:00-07:00' : '' } }, v ? 'Quiet hours are on' : 'Always open'));
     if ('q' in d) { const both = [...document.querySelectorAll('[data-q]')].map(i => i.value); if (both.every(Boolean)) quiet(act('person_set', { id: me().id, prefs: { quiet: both.join('-') } }, 'Saved')); return; }
     if (d.rule) return quiet(act('settings', { [d.rule]: v }, 'Saved'));

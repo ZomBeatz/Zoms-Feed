@@ -56,7 +56,7 @@ const lemmy = {
     const full = c.includes('@') ? c : `${c}@${h}`;
     const via = !kind || kind === 'lemmy' ? h : BIG.communities, at = via === h ? c : full;
     const v = (await net.json(`https://${via}/api/v3/community?name=${enc(at)}`).catch(gone)).community_view?.community; if (!v) throw userError('That community wasn’t found.');
-    return { ref: `${via}|${at}`, name: v.title || v.name, handle: `c/${full}`, url: v.actor_id || `https://${h}/c/${c}`, warn: v.nsfw ? SAFE.nsfw : '' };
+    return { ref: `${via}|${at}`, name: v.title || v.name, handle: `c/${full}`, url: v.actor_id || `https://${h}/c/${c}`, adult: !!v.nsfw, warn: v.nsfw ? SAFE.nsfw : '' };
   },
   async posts(ref, { sort = 'hot' } = {}) {
     const [h, c] = ref.split('|');
@@ -78,7 +78,7 @@ const mbin = {
   ...communities, type: 'mbin', label: 'Mbin community', match: () => null,
   async profile(ref) {
     const [h, c] = ref.split('|'), v = await net.json(`https://${h}/api/magazine/name/${enc(c)}`).catch(gone);
-    return { ref: `${h}|${v.magazineId}`, name: v.title || v.name, handle: `m/${c.includes('@') ? c : c + '@' + h}`, url: `https://${h}/m/${c}`, warn: v.isAdult ? SAFE.nsfw : '' };
+    return { ref: `${h}|${v.magazineId}`, name: v.title || v.name, handle: `m/${c.includes('@') ? c : c + '@' + h}`, url: `https://${h}/m/${c}`, adult: !!v.isAdult, warn: v.isAdult ? SAFE.nsfw : '' };
   },
   posts: async (ref, { sort = 'hot' } = {}) => { const [h, id] = ref.split('|'); return (await net.json(`https://${h}/api/magazine/${enc(id)}/entries?perPage=50&sort=${{ hot: 'hot', top: 'top&time=1d', week: 'top&time=1w', new: 'newest' }[sort] || 'hot'}`)).items.map(mbinPost); },
 };
@@ -86,7 +86,7 @@ const piefed = {
   ...communities, type: 'piefed', label: 'PieFed community', match: () => null,
   async profile(ref) {
     const [h, c] = ref.split('|'), v = (await net.json(`https://${h}/api/alpha/community?name=${enc(c)}`).catch(gone)).community_view?.community; if (!v) throw userError('That community wasn’t found.');
-    return { ref, name: v.title || v.name, handle: `c/${c}${c.includes('@') ? '' : '@' + h}`, url: v.actor_id || `https://${h}/c/${c}`, warn: v.nsfw ? SAFE.nsfw : '' };
+    return { ref, name: v.title || v.name, handle: `c/${c}${c.includes('@') ? '' : '@' + h}`, url: v.actor_id || `https://${h}/c/${c}`, adult: !!v.nsfw, warn: v.nsfw ? SAFE.nsfw : '' };
   },
   async posts(ref, { sort = 'hot' } = {}) {
     const [h, c] = ref.split('|');

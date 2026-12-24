@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2026-12-23)
+
+- 18+: adult posts have their own switch, off to begin with. In the Android app it's in Settings and asks if you're 18 or older. On a computer it's in the house rules, and you choose who sees them.
+- With it on, search finds adult places too, and there's an 18+ topic under Good places to start. With it off, search tells you how many results it left out.
+- Everything from an adult source counts as adult, even posts nobody marked, so it can't slip into someone else's feed.
+- Adult posts stay blurred until tapped. You can turn the blur off.
+- Turning 18+ off hides the adult posts that are already here.
+- Anything adult that hints at someone under 18 is always left out, and there's no setting for that.
+
 ## 0.6.0 (2026-12-23)
 
 - An Android app that needs no computer. It runs all of Zom's Feed on the phone and keeps everything there: every service, profiles, the player, the filter, saving and rules. It's under 200 KB and needs Android 10 or newer.

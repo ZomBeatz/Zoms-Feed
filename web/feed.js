@@ -162,7 +162,7 @@
       <div class="deck" id="deck">${x ? slide(x) : finish()}</div><div class="play-ctl" id="ctl"></div></div>`;
     frame(); preload(); if (x) { gestures($('#slide')); show(pic); }
   }
-  const hiddenNow = x => x.nsfw && !revealed.has(x.id);
+  const hiddenNow = x => x.nsfw && P().blur !== false && !revealed.has(x.id);
   function slide(x) {
     const n = x.media.length, cap = P().captions && x.text && !ZB.strip(x.media[0]);
     return `<article class="slide" id="slide"><div class="stagebox ${hiddenNow(x) ? 'blur' : ''}" id="stage"></div>

@@ -2,6 +2,7 @@
 // and when, and what gets cleared out. `source` is where posts come from: the real sites, or the demo.
 import crypto from 'node:crypto';
 import { DEFAULT_PREFS, DEFAULT_SETTINGS, LIGHT_WORDS, LIMITS, ORDERS, PRESETS } from './defaults.mjs';
+import { coded, tooYoung } from './grown.mjs';
 import { look, same } from './look.mjs';
 import * as AI from './ai.mjs';
 
@@ -62,6 +63,11 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
 
   const hay = p => (p.text + ' ' + (p.media || p.imgs).map(i => i.alt).join(' ') + ' ' + (p.author || '')).toLowerCase();
   const hit = (p, list) => { const h = hay(p); return list.find(w => new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'iu').test(h)); };
+  const noAdult = () => D.settings.nsfw === 'drop';
+  // Everything from an adult source counts as adult, marked or not. And some things never get in.
+  const about = p => [p.text, p.author, ...(p.labels || []), ...p.media.map(m => m.alt)].join(' ');
+  const mark = (c, list) => { for (const p of list) p.nsfw ||= !!c.adult; return list; };
+  const banned = p => p.nsfw ? tooYoung(about(p)) : coded(about(p));
   function flagFor(p) {
     if (p.nsfw) return p.labels?.length ? 'Marked sensitive: ' + p.labels.join(', ') : 'The site marked this sensitive';
     const w = hit(p, words(D.settings.words));
@@ -126,13 +132,13 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       // A post counts as handled once it's added or skipped on purpose. If its pictures fail to
       // download, it isn't, so it's tried again next time.
       const handled = p => { D.seenKeys.push(p.key); keys.add(p.key); delete c.tries[p.key]; };
-      const list = (await source.posts(c, { sort: c.sort, fresh: k => !keys.has(k) })).filter(p => !keys.has(p.key) && (keys.has('~' + p.key) ? false : keys.add('~' + p.key)));
+      const list = mark(c, await source.posts(c, { sort: c.sort, fresh: k => !keys.has(k) })).filter(p => !keys.has(p.key) && (keys.has('~' + p.key) ? false : keys.add('~' + p.key)));
       let want = [];
       for (const p of list) {
         if (!first && !T.ageless && p.at && p.at <= now() - S.maxAge * DAY) continue;
         if (c.minScore && (p.score || 0) < c.minScore) continue;                          // it may still get there
         if (S.ads && p.ad) { S.adsSkipped++; handled(p); continue; }
-        if (hit(p, block) || (S.noai && (p.ai || MADE_BY_AI.test(p.text)))) { S.blockedCount++; handled(p); continue; }
+        if (banned(p) || hit(p, block) || (S.noai && (p.ai || MADE_BY_AI.test(p.text)))) { S.blockedCount++; handled(p); continue; }
         const media = p.media.filter(m => m.kind !== 'video' || S.video); if (!media.length) continue;
         const flag = flagFor(p), { ok, wait } = route(c, flag, p.nsfw);
         if (ok.length || wait.length) want.push({ p, flag, ok, wait, from: media }); else handled(p);
@@ -190,7 +196,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     if (pulling) return pulling;
     pulling = (async () => {
       let added = 0;
-      const list = D.creators.filter(c => (!only || c.id === only) && c.trust !== 'paused' && ids(c.people).length && !(auto && c.next > now()));
+      const list = D.creators.filter(c => (!only || c.id === only) && c.trust !== 'paused' && !(c.adult && noAdult()) && ids(c.people).length && !(auto && c.next > now()));
       progress = { done: 0, total: list.length, added: 0, now: [] };
       try {
         await pool(list, 3, async c => {
@@ -243,7 +249,8 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
   }
 
   const cap = p => p.mode === 'curated' ? p.pack : p.prefs.limit;
-  const fits = (x, p) => x.ok.includes(p.id) && !x.hidden?.[p.id] && (p.prefs.videos || x.imgs.some(i => i.kind !== 'video'));
+  // Turning adult posts off hides the ones already here too, saved or not. They're back when it's on again.
+  const fits = (x, p) => x.ok.includes(p.id) && !(x.nsfw && noAdult()) && !x.hidden?.[p.id] && (p.prefs.videos || x.imgs.some(i => i.kind !== 'video'));
   // A limited feed gets its daily batch handed out the first time it's asked for that day. Things people
   // sent them come first. A curated feed goes in the order you approved, others get the newest.
   function handOut(p) {
@@ -366,7 +373,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
       waits, waiting, matching: list.length,
       pending: list.slice(0, 60).map(x => ({ id: x.id, src: x.creator, who: x.who, author: x.author, text: tidyText(x.text), flag: x.flag, link: x.link, wait: x.wait, from: x.from, notes: x.notes || {}, score: x.score, ai: x.ai || '', media: mediaOut(x) })),
       asks: D.asks.map(a => ({ ...a, name: D.people.find(p => p.id === a.person)?.name || 'Someone' })),
-      kinds: source.KINDS || {}, help: source.HELP || [], topics: source.TOPICS || {}, suggested: source.SUGGESTED || [],
+      kinds: source.KINDS || {}, help: source.HELP || [], topics: Object.fromEntries(Object.entries(source.TOPICS || {}).filter(([k]) => k !== 'adult' || !noAdult())), suggested: (source.SUGGESTED || []).filter(x => !x.adult || !noAdult()),
     };
   }
   function decide(x, ok, people) {
@@ -375,8 +382,8 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     remember(x); give(x, who); x.wait = []; x.decided ||= now();
     return who;
   }
-  const newSource = (pr, people, more = {}) => ({ id: store.id(), type: pr.type, ref: pr.ref, name: String(pr.name || pr.handle).slice(0, 80), handle: pr.handle || '', url: /^https:\/\//.test(pr.url) ? pr.url : '', trust: 'review', people, sort: 'hot', minScore: 0, perCheck: 0, pulled: 0, added: 0, error: '', warn: pr.warn || '', tries: {}, fails: 0, next: 0, ...more });
-  const lookUp = input => source.profile(input).catch(e => fail(e.user ? e.message : 'That didn’t work. Check the link and try again.', e.net ? 503 : 400));
+  const newSource = (pr, people, more = {}) => ({ id: store.id(), type: pr.type, ref: pr.ref, name: String(pr.name || pr.handle).slice(0, 80), handle: pr.handle || '', url: /^https:\/\//.test(pr.url) ? pr.url : '', trust: 'review', people, adult: !!pr.adult, sort: 'hot', minScore: 0, perCheck: 0, pulled: 0, added: 0, error: '', warn: pr.warn || '', tries: {}, fails: 0, next: 0, ...more });
+  const lookUp = input => source.profile(input).catch(e => fail(e.user ? e.message : 'That didn’t work. Check the link and try again.', e.net ? 503 : 400)).then(pr => banned({ nsfw: pr.adult, text: `${pr.name} ${pr.handle || ''}`, media: [] }) ? fail('Zom’s Feed doesn’t follow that one.') : pr);
   const already = pr => D.creators.find(c => c.type === pr.type && c.ref === pr.ref);
   const actions = {
     review({ id, ok, people }) { return { names: decide(post(String(id)), ok, people).map(id => person(id).name) }; },
@@ -396,14 +403,15 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     // ---- sources ----
     async find({ q }) {
       if (!source.find) return { found: [], more: [] };
-      const r = await source.find(q).catch(e => fail(e.message)), show = list => list.filter(f => !f.adult || D.settings.nsfw !== 'drop');
-      return { ...r, found: show(r.found) };
+      const r = await source.find(q, { adult: !noAdult() }).catch(e => fail(e.message)), found = r.found.filter(f => !f.adult || !noAdult());
+      return { ...r, found, hidden: r.found.length - found.length };
     },
     // Shows what a source is like before following it. The pictures only live in memory, for a few minutes.
     async preview({ input }) {
       const pr = await lookUp(input), c = newSource(pr, []);
-      const list = await source.posts(c, { sort: 'hot', fresh: () => true }).catch(e => fail(e.user ? e.message : 'Couldn’t read this source.'));
-      const S = D.settings, good = (traits(c).ranked ? list : [...list].reverse()).filter(p => !(p.nsfw && S.nsfw === 'drop'));
+      if (pr.adult && noAdult()) return { off: true, name: pr.name, handle: pr.handle };
+      const list = mark(c, await source.posts(c, { sort: 'hot', fresh: () => true }).catch(e => fail(e.user ? e.message : 'Couldn’t read this source.'))).filter(p => !banned(p));
+      const good = (traits(c).ranked ? list : [...list].reverse()).filter(p => !(p.nsfw && noAdult()));
       const pick = good.filter(p => p.media[0].kind === 'image').slice(0, 9), items = [];
       await pool(pick, 5, async p => {
         const m = p.media[0], g = await source.download(m.backup || m.url, { kind: 'image', local: c.type === 'folder' }).catch(() => null); if (!g?.buf) return;
@@ -416,6 +424,7 @@ export function Feed(store, source, { now = () => Date.now() } = {}) {
     async creator_add({ input, handle, people, trust, background, profiles }) {
       const pr = await lookUp(input ?? handle), dup = already(pr);
       if (dup) fail(`You already follow ${dup.name}.`);
+      if (pr.adult && noAdult()) fail(`${pr.name} is 18+, and adult posts are turned off. You can turn them on in Settings.`);
       const c = newSource(pr, people ? ids(people) : D.people.map(p => p.id), trust === 'auto' ? { trust } : {});
       D.creators.push(c); if (profiles) placeIn(c, profiles); store.save();
       if (!c.people.length) return { name: c.name, id: c.id, added: 0, nobody: true };

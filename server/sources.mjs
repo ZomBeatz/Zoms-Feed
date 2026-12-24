@@ -10,6 +10,7 @@ import feeds from './services/feeds.mjs';
 import collections from './services/collections.mjs';
 import folder from './services/folder.mjs';
 import { entity, noCodes } from './services/common.mjs';
+import { never, racy, tooYoung } from './grown.mjs';
 
 const { userError } = net;
 export const { sniff, trust } = net;
@@ -53,7 +54,7 @@ export const parse = input => guesses(input)[0];
 export async function profile(input) {
   let first;
   for (const g of typeof input === 'string' ? guesses(input) : [input]) {
-    try { const p = await kind(g.type).profile(g.ref); return { type: g.type, ref: g.ref, warn: '', ...p, name: noCodes(p.name).slice(0, 80) || p.handle || 'Untitled' }; }
+    try { const p = await kind(g.type).profile(g.ref); const name = noCodes(p.name).slice(0, 80) || p.handle || 'Untitled'; return { type: g.type, ref: g.ref, warn: '', ...p, name, adult: !!p.adult || racy(name) || GROWN.has(input) || GROWN.has(p.ref) }; }
     catch (e) { first ||= e; if (!e.user || e.net && !/find that site/.test(e.message)) break; }
   }
   throw first;
@@ -102,15 +103,16 @@ export async function fromLink(input, { video = 40e6 } = {}) {
 }
 
 // Looks for sources about a word, everywhere that can be searched. One slow or broken site doesn't stop the others.
-// People who draw adult things often say so in words, not labels.
-const RACY = /18\s?\+|\b(nsfw|porn\w*|lewds?|adults? only|xxx|hentai|erotic\w*|kink\w*|fetish\w*|nudes?|nudity|lust\w*|horny|smut|r34|rule ?34|onlyfans|masturb\w*|yiff\w*|ecchi|bdsm)\b/i;
-export async function find(q) {
+// With `adult` it also asks for the adult side of a subject, where a service has one.
+export async function find(q, { adult = false } = {}) {
   q = String(q || '').trim().replace(/^#/, '').slice(0, 60);
   if (q.length < 2) throw userError('Type at least two letters.');
+  if (never(q)) throw userError('Zom’s Feed doesn’t look for that.');
+  if (tooYoung(q)) adult = false;
   // Most communities are named for the subject, so “programmer memes” also looks for “programmer”.
   const bare = q.replace(/\b(funny|cute|memes?|jokes?|pics?|pictures?|photos?|videos?|gifs?)\b/gi, ' ').replace(/\s+/g, ' ').trim(), ways = bare.length > 2 && bare !== q ? [q, bare] : [q];
-  const lists = await Promise.all(all.filter(t => t.find).flatMap(t => ways.map(w => Promise.race([t.find(w), new Promise(r => setTimeout(r, 12000, []))]).catch(() => []))));
-  const met = new Set(), found = lists.flatMap(l => l.slice(0, 8)).filter(f => !met.has(f.input) && met.add(f.input)).map(f => ({ ...f, name: noCodes(f.name).slice(0, 80) || f.input, note: noCodes(f.note).slice(0, 140), adult: !!f.adult || RACY.test(f.name + ' ' + f.note) }));
+  const lists = await Promise.all(all.filter(t => t.find).flatMap(t => [...ways, ...(adult && t.racy && !racy(q) ? [ways.at(-1) + ' nsfw'] : [])].map(w => Promise.race([t.find(w), new Promise(r => setTimeout(r, 12000, []))]).catch(() => []))));
+  const met = new Set(), found = lists.flatMap(l => l.slice(0, 8)).filter(f => !met.has(f.input) && met.add(f.input)).map(f => ({ ...f, name: noCodes(f.name).slice(0, 80) || f.input, note: noCodes(f.note).slice(0, 140), adult: !!f.adult || racy(f.name + ' ' + f.note) })).filter(f => !never(f.name + ' ' + f.note) && !(f.adult && (tooYoung(q) || tooYoung(f.name + ' ' + f.note))));
   // Names with the word in them go first, and services take turns so one doesn't fill the list.
   const nth = new Map(), low = (ways[1] || q).toLowerCase();
   const order = found.map(f => { const miss = (f.name + f.input).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').includes(low.replace(/[^\p{L}\p{N}]/gu, '')) ? 0 : 1, k = f.where + miss, n = nth.get(k) || 0; nth.set(k, n + 1); return { f, rank: miss * 100 + n }; });
@@ -122,7 +124,7 @@ export async function find(q) {
 // Places worth trying. All of them work without signing in. `kid` marks the ones that suit children best,
 // and even then a Curated feed still waits for your OK.
 const add = (topic, where, list) => list.map(([input, name, note, kid = false]) => ({ topic, where, input, name, note, kid }));
-export const TOPICS = { memes: 'Memes', cats: 'Cats', dogs: 'Dogs', animals: 'Animals', comics: 'Comics', wholesome: 'Wholesome', clips: 'Clips', tech: 'Tech jokes', space: 'Space and photos', art: 'Art' };
+export const TOPICS = { memes: 'Memes', cats: 'Cats', dogs: 'Dogs', animals: 'Animals', comics: 'Comics', wholesome: 'Wholesome', clips: 'Clips', tech: 'Tech jokes', space: 'Space and photos', art: 'Art', adult: '18+' };
 export const SUGGESTED = [
   ...add('memes', 'Lemmy', [['c/memes@lemmy.world', 'Memes', 'The biggest one. No politics allowed there.'], ['c/memes@lemmy.ml', 'Memes (lemmy.ml)', 'Another big general one.'], ['c/lemmyshitpost@lemmy.world', 'Shitpost', 'Sillier and ruder.']]),
   ...add('memes', 'Tumblr', [['memes.tumblr.com', 'Memes & Feels', 'Humor and internet culture.']]),
@@ -150,4 +152,14 @@ export const SUGGESTED = [
   ...add('art', 'Museums', [['art: cats', 'Cats in art', 'Old paintings and statues of cats.', true]]),
   ...add('art', 'DeviantArt', [['https://www.deviantart.com/tag/fanart', 'Fan art', 'New fan art.']]),
   ...add('art', 'ArtStation', [['https://www.artstation.com/artwork.rss', 'ArtStation', 'What professional artists made today.']]),
-];
+  // Only offered to people who turned adult posts on.
+  ...add('adult', 'Bluesky feed', [
+    ['at://did:plc:ylm5bw5b3wspfxulgzzty65e/app.bsky.feed.generator/aaac7r6pj6bdq', 'NSFW Art', 'Drawings and paintings artists tag as adult.'],
+    ['at://did:plc:ot3hf4ydx5jala3wjfvvsjvk/app.bsky.feed.generator/aaacemh4cv5dg', 'Fine Art Nudes', 'Models and photographers, from a picked list.'],
+    ['at://did:plc:wmzeru4ofgizylhac2g23ikn/app.bsky.feed.generator/aaacnyz52wdpi', 'Boudoir', 'Boudoir photography.'],
+    ['at://did:plc:db645kt5coo7teuoxdjhq34x/app.bsky.feed.generator/aaamkr6xjlwb2', 'Real NSFW', 'Adult creators, posting their own.'],
+    ['at://did:plc:w2h7nmirgrt4ndcjfqzongie/app.bsky.feed.generator/aaalsgnzkkjxo', 'Male Nude', 'Everything tagged malenude.'],
+    ['at://did:plc:fyr64auifcmfq4x5kbidhfkf/app.bsky.feed.generator/aaadhbrjgiz4i', 'Gay NSFW', 'The most liked of the week.']]),
+  ...add('adult', 'Fediverse', [['#nsfw', '#nsfw', 'Anything tagged nsfw on Mastodon.'], ['#nudeart', '#nudeart', 'Nudes in art and photos.'], ['#lingerie', '#lingerie', 'Anything tagged lingerie on Mastodon.']]),
+].map(x => x.topic === 'adult' ? { ...x, adult: true } : x);
+const GROWN = new Set(SUGGESTED.filter(x => x.adult).map(x => x.input));

@@ -108,7 +108,7 @@ You can set up profiles for other people on the **People** tab too, and choose w
 - **⋯ menu** (H): send a meme to someone else in the house, with a note if you like, or hide it, or hide everything from that source.
 - **TV mode** (P): moves on by itself. After a few seconds everything but the meme slips away, and tall comics slide past so you can read them from the couch. Move the mouse or press a key to get the buttons back.
 - **Turn your phone sideways** and the words and buttons move next to the meme.
-- Posts marked sensitive are blurred until tapped, if they're allowed in at all.
+- Adult and sensitive posts are off to begin with. If you let them in, they're blurred until tapped.
 - What you've seen is remembered across your devices.
 - Press **?** for every shortcut.
 
@@ -116,7 +116,7 @@ You can set up profiles for other people on the **People** tab too, and choose w
 
 **For each person:** Everything or Curated, pictures per day, days kept, order (mixed, oldest new one first, newest, most liked, shuffle), TV mode seconds, quiet hours, videos on or off, sound on start, captions, where it's from, links out and downloads, sensitive posts, saving, the live filter, hiding, sending to others, making their own profiles, and asking for new sources.
 
-**House rules:** skip sponsored posts; skip posts tagged as made by AI; skip the same picture even when it's been resized; what to do with posts marked adult (never let in, hold for review, or let in for chosen people); words that are never let in, with a one-click "keep it light" list; words that hold posts for Curated feeds; how often to check; most posts per source per check; how old a post can be; how long unreviewed posts wait; video downloads and their size limit; and a storage limit.
+**House rules:** skip sponsored posts; skip posts tagged as made by AI; skip the same picture even when it's been resized; what to do with adult posts (never let in, hold for review, or let in for chosen people); words that are never let in, with a one-click "keep it light" list; words that hold posts for Curated feeds; how often to check; most posts per source per check; how old a post can be; how long unreviewed posts wait; video downloads and their size limit; and a storage limit.
 
 **For each source:** review first, auto-approve or pause; who gets it; which profiles it's in; hot, top or newest where the service has it; a minimum number of likes; most posts per check; and its name.
 
@@ -156,6 +156,7 @@ It needs Android 10 or newer. Good to know:
 
 - It looks for new memes while it's open, never in the background. By itself it only does that on Wi-Fi. You can change that in Settings.
 - Share a picture, a video or a link from another app and pick Zom's Feed to add it to your feed.
+- Adult posts are off until you turn on 18+ in Settings and say you're 18 or older. Then search finds adult places too. Anything adult that hints at someone under 18 is always left out.
 - Save to gallery and Share work like in any other app.
 - To bring your sources over from a computer, save a backup in Settings there and restore it on the phone. Your People, folders, feed bridges and the AI check stay on the computer.
 - Pictures use up to 500 MB, and the oldest go first. Saved ones stay.

@@ -52,9 +52,10 @@ export default [
     async profile(ref) {
       const [a, b] = ref.split('|'), did = await didOf(a), uri = `at://${did}/app.bsky.feed.generator/${b}`;
       const g = (await net.json(API + 'app.bsky.feed.getFeedGenerator?feed=' + enc(uri))).view;
-      return { ref: uri, name: g?.displayName || b, handle: `by @${g?.creator?.handle || a}`, url: `https://bsky.app/profile/${did}/feed/${b}`, warn: adult(g) || adult(g?.creator) ? 'Bluesky marks this feed as adult.' : '' };
+      return { ref: uri, name: g?.displayName || b, handle: `by @${g?.creator?.handle || a}`, url: `https://bsky.app/profile/${did}/feed/${b}`, adult: adult(g) || adult(g?.creator), warn: adult(g) || adult(g?.creator) ? 'Bluesky marks this feed as adult.' : '' };
     },
     posts: async ref => (await net.json(`${API}app.bsky.feed.getFeed?feed=${enc(ref)}&limit=100`)).feed.map(f => bskyPost(f.post)),
+    racy: true,
     async find(q) {
       const r = await net.json(`${API}app.bsky.unspecced.getPopularFeedGenerators?query=${enc(q)}&limit=8`);
       return r.feeds.map(g => ({ input: g.uri, name: g.displayName, where: 'Bluesky feed', note: cut(g.description, 140), size: g.likeCount || 0, adult: adult(g) || adult(g.creator) || /\b(nsfw|18\+|porn|adult)\b/i.test(g.displayName + ' ' + (g.description || '')) }));
@@ -90,7 +91,7 @@ export default [
     async profile(ref) {
       const p = await net.json(API + 'app.bsky.actor.getProfile?actor=' + enc(ref)).catch(e => { throw e.status === 400 ? userError('Bluesky has no account by that name.') : e; });
       if (membersOnly(p)) throw userError('This person asks apps not to show their posts to people who aren’t signed in to Bluesky, so Zom’s Feed can’t follow them.');
-      return { ref: p.did, name: p.displayName || p.handle, handle: '@' + p.handle, url: `https://bsky.app/profile/${p.handle}`, warn: adult(p) ? 'Bluesky marks this account as adult.' : '' };
+      return { ref: p.did, name: p.displayName || p.handle, handle: '@' + p.handle, url: `https://bsky.app/profile/${p.handle}`, adult: adult(p), warn: adult(p) ? 'Bluesky marks this account as adult.' : '' };
     },
     posts: async ref => (await net.json(`${API}app.bsky.feed.getAuthorFeed?actor=${enc(ref)}&filter=posts_no_replies&limit=60`)).feed.filter(f => !f.reason).map(f => bskyPost(f.post)),
     async find(q) {

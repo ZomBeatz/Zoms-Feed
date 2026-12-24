@@ -21,7 +21,9 @@ export const DEFAULT_PREFS = {
   limit: 0,             // Everything mode: most memes per day, 0 for no limit
   autoplay: 0,          // seconds per meme, 0 to swipe yourself
   captions: true, source: true, links: false, save: true, ask: true, filters: true, hide: true, send: true,
-  videos: true, sound: false, adult: false,
+  videos: true, sound: false,
+  adult: false,         // sees adult posts, when the house rules let them in
+  blur: true,           // adult posts stay blurred until tapped
   profiles: true,       // may make and change their own profiles (anyone can swap between the ones they have)
   all: true,            // show Everything next to their profiles
   quiet: '',            // "21:00-07:00" closes the feed overnight
